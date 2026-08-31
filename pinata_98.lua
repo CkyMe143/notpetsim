@@ -1,6 +1,4 @@
--- ====================================================================
--- SECTION 1: PERFORMANCE OPTIMIZER (oofteamice.lua)
--- ====================================================================
+
 repeat task.wait() until game:IsLoaded()
 
 local UserInputService = game:GetService("UserInputService")
