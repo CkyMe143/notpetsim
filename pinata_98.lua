@@ -1,20 +1,68 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
 
-repeat task.wait() until game:IsLoaded()
-
-local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
+local SoundService = game:GetService("SoundService")
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
 local Terrain = Workspace:FindFirstChildOfClass("Terrain")
 
--- 1. LOW CPU: Disable Audio, Chat, and Non-Essential Services
+local LocalPlayer = Players.LocalPlayer
+repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+----------------------------------------------------------------
+-- CONFIG
+----------------------------------------------------------------
+getgenv().Config = {
+    AreaName = "98 | Colorful Clouds",
+    GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
+
+    TargetFlag = "Fortune Flag",
+
+    mainUser = "Ps99_dias", -- Huges & Titanics ONLY
+    giftRecipients = {
+        "Ps99_generator009",
+        "Ps99_generator010",
+        "Ps99_generator011",
+        "Ps99_generator012",
+        "Ps99_generator013",
+        "XxLuckyBoy67xX",
+        "Ps99_generator008",
+        "67endocrine67lufk",
+    },
+    autoClaimMail = true,
+    autoSendMail = true,
+    largeGiftThreshold = 20000,
+    giftBagThreshold = 200000,
+
+    -- Tuning
+    DamageInterval = 0.1,   -- seconds between damage ticks
+    InventoryInterval = 3,  -- seconds between save-data scans
+    HideFps = 8,            -- FPS cap while the black overlay is showing
+    ShowFps = 30,           -- FPS cap while the game is shown
+    RateWindowMin = 10,     -- minutes used for the rolling rate sent to the sheet
+    StripMap = true,        -- one-time pass at start that hides/strips map objects
+    HideGameUI = true,      -- disable the game's own GUI while the black overlay is up
+}
+
+----------------------------------------------------------------
+-- 1. LOW CPU / LOW GPU
+----------------------------------------------------------------
+local function setRendering(enabled)
+    pcall(function() RunService:Set3dRenderingEnabled(enabled) end)
+end
+
 pcall(function()
     UserSettings():GetService("UserGameSettings").MasterVolume = 0
     StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false)
 end)
-
--- 2. LOW CPU: Lower Engine Quality & Global Lighting Overhead
+pcall(function() SoundService.Volume = 0 end)
 pcall(function() sethiddenproperty(Lighting, "Technology", 2) end)
 pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
 
@@ -22,14 +70,12 @@ Lighting.GlobalShadows = false
 Lighting.FogEnd = 9e9
 Lighting.Brightness = 0
 
--- Disable Post-Processing Effects (Bloom, Blur, DepthOfField, etc.)
-for _, v in pairs(Lighting:GetChildren()) do
-    if v:IsA("PostEffect") or v:IsA("BlurEffect") or v:IsA("SunRaysEffect") or v:IsA("ColorCorrectionEffect") or v:IsA("BloomEffect") or v:IsA("DepthOfFieldEffect") then
+for _, v in ipairs(Lighting:GetChildren()) do
+    if v:IsA("PostEffect") then
         v.Enabled = false
     end
 end
 
--- 3. LOW MAP: Strip Terrain Details & Water Properties
 if Terrain then
     pcall(function() sethiddenproperty(Terrain, "Decoration", false) end)
     Terrain.WaterWaveSize = 0
@@ -38,111 +84,77 @@ if Terrain then
     Terrain.WaterTransparency = 1
 end
 
--- 4. COMBINED OPTIMIZER: Clean Objects, Textures, and Meshes
+-- Per-class handler lookup: IsA chain runs once per ClassName, then it's a table hit.
+local function hidePart(v)
+    v.Material = Enum.Material.Plastic
+    v.Transparency = 1
+    v.Reflectance = 0
+end
+local function hideMeshPart(v)
+    hidePart(v)
+    v.TextureID = ""
+end
+local function hideDecal(v) v.Transparency = 1 end
+local function disable(v) v.Enabled = false end
+local function clearSpecialMesh(v) v.TextureId = "" end
+local function shrinkExplosion(v)
+    v.BlastPressure = 1
+    v.BlastRadius = 1
+end
+
+local classHandlers = {}
+local function resolveHandler(v)
+    if v:IsA("MeshPart") then return hideMeshPart
+    elseif v:IsA("BasePart") then return hidePart
+    elseif v:IsA("Decal") or v:IsA("Texture") then return hideDecal
+    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Fire")
+        or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then return disable
+    elseif v:IsA("SpecialMesh") then return clearSpecialMesh
+    elseif v:IsA("Explosion") then return shrinkExplosion
+    end
+    return false
+end
+
 local function optimizeObject(v)
-    pcall(function()
-        if v:IsA("BasePart") and not v:IsA("MeshPart") then
-            v.Material = Enum.Material.Plastic
-            v.Transparency = 1
-            v.Reflectance = 0
-        elseif v:IsA("MeshPart") then
-            v.Material = Enum.Material.Plastic
-            v.Transparency = 1
-            v.Reflectance = 0
-            v.TextureID = ""
-        elseif v:IsA("Decal") or v:IsA("Texture") then
-            v.Transparency = 1
-        elseif v:IsA("ParticleEmitter") or v:IsA("Trail") then
-            v.Lifetime = NumberRange.new(0)
-            v.Enabled = false
-        elseif v:IsA("Explosion") then
-            v.BlastPressure = 1
-            v.BlastRadius = 1
-        elseif v:IsA("Fire") or v:IsA("SpotLight") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then
-            v.Enabled = false
-        elseif v:IsA("SpecialMesh") then
-            v.TextureId = ""
-        elseif v:IsA("ShirtGraphic") or v:IsA("Shirt") or v:IsA("Pants") then
-            v:Destroy()
+    local className = v.ClassName
+    local handler = classHandlers[className]
+    if handler == nil then
+        handler = resolveHandler(v)
+        classHandlers[className] = handler
+    end
+    if handler then pcall(handler, v) end
+end
+
+-- One-time pass only. No DescendantAdded listener: with 3D rendering off, new objects
+-- don't need touching, and a listener would run Lua for every spawn in the farm zone.
+if Config.StripMap then
+    task.spawn(function()
+        local n = 0
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            optimizeObject(v)
+            n += 1
+            if n % 500 == 0 then task.wait() end -- don't freeze the client on big maps
         end
     end)
 end
 
--- Optimize existing objects in Workspace
-for _, v in pairs(Workspace:GetDescendants()) do
-    optimizeObject(v)
-end
+setRendering(false) -- overlay is up by default, no point rendering the world
+if setfpscap then setfpscap(Config.HideFps) end
+print("[Optimization] Low Map + Low CPU loaded")
 
--- Listen for new objects (breakables, newly loaded map areas)
-Workspace.DescendantAdded:Connect(function(v)
-    task.wait()
-    optimizeObject(v)
-end)
-
--- 5. LOW CPU: Initial FPS Capping
-if setfpscap then
-    setfpscap(10) -- Starts low for maximum efficiency
-end
-
-print("[Optimization] Low Map + Low CPU combined script loaded successfully!")
-
--- ====================================================================
--- SECTION 2: PIÑATA FARMER, TRACKER, AUTO MAIL, FLAG, FRUIT & GIFTS
--- ====================================================================
-
--- Wait until game & local player are completely loaded
-if not game:IsLoaded() then game.Loaded:Wait() end
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-
--- MERGED CONFIGURATION
-getgenv().Config = {
-    ['AreaName'] = "98 | Colorful Clouds", -- Strictly Area 98
-    ['GoogleSheetUrl'] = "https://script.google.com/macros/s/AKfycbzD55fBc3Ia1F8rv3oQPtkIBrykrNNBr7OIW3lrGq0oXMZ59CwCj2HUCDtko-A6v7R6Vw/exec", -- Google Sheet Web App URL
-    
-    -- Auto Flag Configuration
-    ['TargetFlag'] = "Fortune Flag",   -- Options: "Fortune Flag", "Hasty Flag", "Magnet Flag", etc.
-    
-    -- Mailer Configuration
-    ['mainUser'] = "Ps99_dias",         -- Huges & Titanics ONLY
-    ['giftRecipients'] = {             -- 8 Accounts for Random Gift Bag Distribution
-        "Ps99_generator009",
-        "Ps99_generator010",
-        "Ps99_generator011",
-        "Ps99_generator012",
-        "Ps99_generator013",
-        "XxLuckyBoy67xX",
-        "Luckygaemer6666667",
-        "67endocrine67lufk"
-    },
-    ['autoClaimMail'] = true,
-    ['autoSendMail'] = true,
-    ['largeGiftThreshold'] = 20000,    -- Send Large Gift Bags if count >= 20,000
-    ['giftBagThreshold'] = 200000      -- Send Gift Bags if count >= 200,000
-}
-
--- SERVICES & SAFE MODULE INITIALIZATION
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-local CoreGui = game:GetService("CoreGui")
-local SoundService = game:GetService("SoundService")
-local UIS = game:GetService("UserInputService")
-local HttpService = game:GetService("HttpService")
-local ContentProvider = game:GetService("ContentProvider")
-
+----------------------------------------------------------------
+-- 2. CORE MODULES
+----------------------------------------------------------------
 local CG = CoreGui or LocalPlayer:WaitForChild("PlayerGui")
 local Library = ReplicatedStorage:WaitForChild("Library", 15)
 local Client = Library and Library:WaitForChild("Client", 15)
-
 if not Client then
     warn("Failed to locate Client Library!")
     return
 end
 
--- Safely require core network & save modules with retries
 local Network, Save
-for i = 1, 10 do
+for _ = 1, 10 do
     pcall(function()
         Network = require(Client:WaitForChild("Network", 5))
         Save = require(Client:WaitForChild("Save", 5))
@@ -150,392 +162,392 @@ for i = 1, 10 do
     if Network and Save then break end
     task.wait(1)
 end
+if not (Network and Save) then
+    warn("Failed to load Network/Save modules!")
+    return
+end
 
-local Breakables = workspace:WaitForChild("__THINGS", 10) and workspace.__THINGS:WaitForChild("Breakables", 10)
+local things = Workspace:WaitForChild("__THINGS", 10)
+local Breakables = things and things:WaitForChild("Breakables", 10)
+
+local function getHRP()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
 
 ----------------------------------------------------------------
--- GLOBAL CENTRAL SAVE FILE CACHE
+-- 3. STATE / TRACKING
 ----------------------------------------------------------------
-local cachedSaveData = nil
-task.spawn(function()
-    while true do
-        if Save then
-            pcall(function()
-                cachedSaveData = Save.Get()
-            end)
-        end
-        task.wait(1) -- Refresh cache once per second to reduce CPU calls
-    end
-end)
-
--- TRACKING COUNTERS
-local st = os.time()
+local startTime = os.time()
+local lastInput = tick()
 local pinatasSpawned = 0
 local giftBagsGained = 0
 local largeGiftBagsGained = 0
-local lastInput = tick()
 
--- STUCK / IDLE INVENTORY DETECTOR TRACKERS
-local lastPinataCount = -1
-local pinataCountLastChangedTime = os.time()
+local inventory = {
+    pinataCount = 0,
+    giftBagCount = 0,
+    largeGiftBagCount = 0,
+    pinataUid = nil,
+    flagUid = nil,
+    fruits = {},     -- { {uid=, amount=, name=}, ... }
+    giftSends = {},  -- { {uid=, amt=, name=}, ... }
+}
 
--- LIVE INVENTORY COUNTS
-local currentPinataCount = 0
-local currentGiftBagCount = 0
-local currentLargeGiftBagCount = 0
+local hasBaseline = false
+local lastGift, lastLarge = 0, 0
 
--- BASELINE TRACKER FOR INVENTORY POLL
-local initialGiftBags = 0
-local initialLargeGiftBags = 0
-local hasInitializedBagBaseline = false
+UIS.InputBegan:Connect(function(_, gp) if not gp then lastInput = tick() end end)
 
-local function resetIdleTimer()
-    lastInput = tick()
+----------------------------------------------------------------
+-- 4. ONE-PASS INVENTORY SCAN
+----------------------------------------------------------------
+local FLAG_CATEGORIES = { "Misc", "Consumables", "Flag" }
+
+local function refreshInventory()
+    local ok, data = pcall(Save.Get)
+    if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then return end
+    local inv = data.Inventory
+
+    local pinataUid, flagUid
+    local pinatas, gift, large = 0, 0, 0
+    local giftSends = {}
+
+    for _, catName in ipairs(FLAG_CATEGORIES) do
+        local cat = inv[catName]
+        if type(cat) == "table" then
+            for uid, item in pairs(cat) do
+                if type(item) == "table" and item.id then
+                    local id = item.id
+                    if not flagUid and id == Config.TargetFlag then
+                        flagUid = uid
+                    end
+                    if catName == "Misc" then
+                        local amt = tonumber(item._am) or 1
+                        local idLower = tostring(id):lower()
+                        if idLower == "large gift bag" or idLower == "giant gift bag" then
+                            large += amt
+                        elseif idLower == "gift bag" then
+                            gift += amt
+                        elseif idLower == "mini pinata" then
+                            pinatas += amt
+                            pinataUid = pinataUid or uid
+                        end
+                        if id == "Large Gift Bag" and amt >= Config.largeGiftThreshold then
+                            giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = "Large Gift Bags" }
+                        elseif id == "Gift Bag" and amt >= Config.giftBagThreshold then
+                            giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = "Gift Bags" }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local fruits = {}
+    if type(inv.Fruit) == "table" then
+        for uid, item in pairs(inv.Fruit) do
+            if type(item) == "table" and (item.id == "Pineapple" or item.id == "Rainbow") then
+                fruits[#fruits + 1] = { uid = uid, amount = tonumber(item._am) or 1, name = item.id }
+            end
+        end
+    end
+
+    -- Gained = sum of increases, so mailing bags out doesn't freeze the counter.
+    if hasBaseline then
+        if gift > lastGift then giftBagsGained += gift - lastGift end
+        if large > lastLarge then largeGiftBagsGained += large - lastLarge end
+    end
+    hasBaseline = true
+    lastGift, lastLarge = gift, large
+
+    inventory.pinataCount = pinatas
+    inventory.giftBagCount = gift
+    inventory.largeGiftBagCount = large
+    inventory.pinataUid = pinataUid
+    inventory.flagUid = flagUid
+    inventory.fruits = fruits
+    inventory.giftSends = giftSends
 end
 
-UIS.InputBegan:Connect(function(input, gameProcessed)
-    if not gameProcessed then resetIdleTimer() end
-end)
-
-UIS.InputChanged:Connect(function(input, gameProcessed)
-    if not gameProcessed then resetIdleTimer() end
-end)
-
--- Safe Inventory Finder (Mini Piñata ONLY) - Uses Cache
-local cachedPinataUid = nil
-local function getPinataUID()
-    if not cachedSaveData or not cachedSaveData.Inventory or not cachedSaveData.Inventory.Misc then 
-        return cachedPinataUid 
-    end
-    
-    local Misc = cachedSaveData.Inventory.Misc
-    if cachedPinataUid and Misc[cachedPinataUid] and Misc[cachedPinataUid].id == "Mini Pinata" then
-        return cachedPinataUid
-    end
-    
-    cachedPinataUid = nil
-    for uid, item in pairs(Misc) do
-        if type(item) == "table" and item.id == "Mini Pinata" then 
-            cachedPinataUid = uid 
-            return uid 
+-- Pets are the biggest table in the save, so scan them only when the mail job needs them
+local function findBigPets()
+    local list = {}
+    local ok, data = pcall(Save.Get)
+    local pets = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Pet
+    if type(pets) ~= "table" then return list end
+    for uid, pet in pairs(pets) do
+        if type(pet) == "table" and pet.id then
+            local name = tostring(pet.id)
+            if name:find("^Huge ") or name:find("^Titanic ") then
+                list[#list + 1] = { uid = uid, name = name }
+            end
         end
+    end
+    return list
+end
+
+----------------------------------------------------------------
+-- 5. EVENT-DRIVEN PINATA TRACKING
+----------------------------------------------------------------
+local activePinatas = {}
+
+local function trackBreakable(v)
+    if not v:IsA("Model") then return end
+    if v:GetAttribute("BreakableID") == "Pinata" then
+        activePinatas[v] = true
+    else
+        -- attribute may be set after parenting
+        local conn
+        conn = v:GetAttributeChangedSignal("BreakableID"):Connect(function()
+            if v:GetAttribute("BreakableID") == "Pinata" then
+                activePinatas[v] = true
+            end
+            conn:Disconnect()
+        end)
+    end
+end
+
+if Breakables then
+    for _, v in ipairs(Breakables:GetChildren()) do trackBreakable(v) end
+    Breakables.ChildAdded:Connect(trackBreakable)
+    Breakables.ChildRemoved:Connect(function(v) activePinatas[v] = nil end)
+end
+
+----------------------------------------------------------------
+-- 6. FARM ZONE (cached)
+----------------------------------------------------------------
+local areaPart
+local function getAreaPart()
+    if areaPart and areaPart:IsDescendantOf(Workspace) then return areaPart end
+    areaPart = nil
+    local mapFolder = Workspace:FindFirstChild("Map") or Workspace:FindFirstChild("Map2") or Workspace:FindFirstChild("Map3")
+    local area = mapFolder and mapFolder:FindFirstChild(Config.AreaName)
+    if not area then return nil end
+
+    local interact = area:FindFirstChild("INTERACT")
+    local zones = interact and interact:FindFirstChild("BREAK_ZONES")
+    local zone = zones and zones:FindFirstChild("BREAK_ZONE")
+    if zone then
+        areaPart = zone
+        return areaPart
+    end
+    local persistent = area:FindFirstChild("PERSISTENT")
+    local tp = persistent and persistent:FindFirstChild("Teleport")
+    if tp then
+        areaPart = tp
+        return areaPart
     end
     return nil
 end
 
--- Google Sheets Logger Function
+----------------------------------------------------------------
+-- 7. GOOGLE SHEETS
+----------------------------------------------------------------
+local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+
+-- Rolling rate: samples of the gained counters, kept for RateWindowMin minutes
+local samples = {}
+
+local function recordSample()
+    local now = os.clock()
+    samples[#samples + 1] = { t = now, gift = giftBagsGained, large = largeGiftBagsGained }
+    local windowStart = now - Config.RateWindowMin * 60
+    -- drop old samples but keep the newest one at or before the window start
+    while samples[2] and samples[2].t <= windowStart do
+        table.remove(samples, 1)
+    end
+end
+
+local function windowRates()
+    local first = samples[1]
+    if not first then return 0, 0 end
+    local span = math.max(os.clock() - first.t, 1)
+    return (giftBagsGained - first.gift) / span * 60,
+           (largeGiftBagsGained - first.large) / span * 60
+end
+
 local function sendToGoogleSheets()
     local url = Config.GoogleSheetUrl
-    if not url or url == "" or url:find("YOUR_") then return end
+    if not httpRequest or not url or url == "" or url:find("YOUR_") then return end
+    local elapsed = math.max(os.time() - startTime, 1)
+    local giftRate, largeRate = windowRates()
+    local function round1(n) return math.floor(n * 10 + 0.5) / 10 end
 
-    local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request or HttpService.RequestAsync
-    if not httpRequest then return end
+    pcall(httpRequest, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({
+            account = LocalPlayer.Name,
+            pinatas = inventory.pinataCount,
+            largeBags = inventory.largeGiftBagCount,
+            giftBags = inventory.giftBagCount,
+            largeRate = round1(largeRate), -- per minute, last RateWindowMin minutes
+            giftRate = round1(giftRate),   -- per minute, last RateWindowMin minutes
+            uptime = math.floor(elapsed / 60),       -- minutes since script start
+        }),
+    })
+end
 
-    local payload = {
-        account = LocalPlayer.Name,
-        pinatas = currentPinataCount,
-        largeBags = currentLargeGiftBagCount,
-        giftBags = currentGiftBagCount
+----------------------------------------------------------------
+-- 8. SLOW-JOB SCHEDULER (one loop instead of ~12)
+----------------------------------------------------------------
+local jobs = {}
+local function every(interval, fn, firstDelay)
+    jobs[#jobs + 1] = {
+        interval = interval,
+        fn = fn,
+        nextRun = os.clock() + (firstDelay or 0),
+        running = false,
     }
-
-    pcall(function()
-        httpRequest({
-            Url = url,
-            Method = "POST",
-            Headers = { ["Content-Type"] = "application/json" },
-            Body = HttpService:JSONEncode(payload)
-        })
-    end)
 end
 
--- Google Sheets Auto Sync (Fires immediately, then every 3 minutes)
 task.spawn(function()
-    task.wait(5)
     while true do
-        sendToGoogleSheets()
-        task.wait(180)
+        local now = os.clock()
+        for _, job in ipairs(jobs) do
+            if not job.running and now >= job.nextRun then
+                job.running = true
+                job.nextRun = now + job.interval
+                task.spawn(function()
+                    pcall(job.fn)
+                    job.running = false
+                end)
+            end
+        end
+        task.wait(0.5)
     end
 end)
 
--- ACCURATE INVENTORY COUNTER - Uses Cache
-local function updateInventoryCountsFromSave()
-    if not cachedSaveData or type(cachedSaveData) ~= "table" or not cachedSaveData.Inventory or not cachedSaveData.Inventory.Misc then return end
+-- Inventory scan
+every(Config.InventoryInterval, refreshInventory)
 
-    local currentGiftBags = 0
-    local currentLargeGiftBags = 0
-    local currentPinatas = 0
+-- Sheets sync
+every(15, recordSample)
+every(180, sendToGoogleSheets, 8)
 
-    for uid, item in pairs(cachedSaveData.Inventory.Misc) do
-        if type(item) == "table" and item.id then
-            local idLower = tostring(item.id):lower()
-            local amount = tonumber(item._am) or 1
+-- Keep player in farm zone
+every(1, function()
+    local hrp = getHRP()
+    local part = getAreaPart()
+    if hrp and part and (hrp.Position - part.Position).Magnitude > 20 then
+        hrp.CFrame = part.CFrame
+    end
+end)
 
-            if idLower == "large gift bag" or idLower == "giant gift bag" then
-                currentLargeGiftBags = currentLargeGiftBags + amount
-            elseif idLower == "gift bag" then
-                currentGiftBags = currentGiftBags + amount
-            elseif idLower == "mini pinata" then
-                currentPinatas = currentPinatas + amount
-            end
+-- Free gifts 1..12
+every(30, function()
+    local remote = ReplicatedStorage.Network["Redeem Free Gift"]
+    for i = 1, 12 do
+        remote:InvokeServer(i)
+        task.wait(0.2)
+    end
+end, 5)
+
+-- Rainbow fruit & pineapple (skip uids consumed recently since the cache can lag)
+local recentlyConsumed = {}
+every(2, function()
+    local net = ReplicatedStorage:FindFirstChild("Network")
+    local event = net and net:FindFirstChild("Fruits: Consume")
+    if not event then return end
+    for _, fruit in ipairs(inventory.fruits) do
+        local last = recentlyConsumed[fruit.uid]
+        if not last or os.clock() - last > 6 then
+            recentlyConsumed[fruit.uid] = os.clock()
+            event:FireServer(fruit.uid, fruit.amount)
+            task.wait(1)
         end
     end
+end, 5)
 
-    currentPinataCount = currentPinatas
-    currentGiftBagCount = currentGiftBags
-    currentLargeGiftBagCount = currentLargeGiftBags
-
-    if currentPinatas > 0 then
-        if currentPinatas ~= lastPinataCount then
-            lastPinataCount = currentPinatas
-            pinataCountLastChangedTime = os.time()
-        end
-    else
-        lastPinataCount = 0
-        pinataCountLastChangedTime = os.time()
-    end
-
-    if not hasInitializedBagBaseline then
-        initialGiftBags = currentGiftBags
-        initialLargeGiftBags = currentLargeGiftBags
-        hasInitializedBagBaseline = true
-    else
-        if currentGiftBags >= initialGiftBags then
-            giftBagsGained = currentGiftBags - initialGiftBags
-        end
-        if currentLargeGiftBags >= initialLargeGiftBags then
-            largeGiftBagsGained = currentLargeGiftBags - initialLargeGiftBags
+-- Auto place flag
+local function isFlagInMyArea()
+    local flags = things and things:FindFirstChild("Flags")
+    local hrp = getHRP()
+    if not flags or not hrp then return false end
+    local pos = hrp.Position
+    for _, flag in ipairs(flags:GetChildren()) do
+        if flag:IsA("Model") and flag.PrimaryPart and (flag.PrimaryPart.Position - pos).Magnitude < 150 then
+            return true
         end
     end
+    return false
 end
 
--- Poll Inventory every 3 seconds
-task.spawn(function()
-    while task.wait(3) do
-        updateInventoryCountsFromSave()
-    end
-end)
-
-----------------------------------------------------------------
--- AUTO CLAIM FREE GIFTS (1 THROUGH 12)
-----------------------------------------------------------------
-task.spawn(function()
-    while task.wait(15) do
-        pcall(function()
-            for giftIndex = 1, 12 do
-                game:GetService("ReplicatedStorage").Network["Redeem Free Gift"]:InvokeServer(giftIndex)
-                task.wait(0.2)
-            end
-        end)
-    end
-end)
-
-----------------------------------------------------------------
--- AUTO CONSUME RAINBOW FRUIT & PINEAPPLE ONLY - Uses Cache
-----------------------------------------------------------------
-task.spawn(function()
-    while task.wait(2) do
-        pcall(function()
-            if cachedSaveData and cachedSaveData.Inventory and cachedSaveData.Inventory.Fruit then
-                for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
-                    if type(itemData) == "table" and itemData.id then
-                        local fruitName = itemData.id
-                        
-                        if fruitName == "Pineapple" or fruitName == "Rainbow" then
-                            local amount = tonumber(itemData._am) or 1
-                            
-                            local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
-                            if Event then
-                                Event:FireServer(fruitUID, amount)
-                            end
-                            
-                            task.wait(1)
-                        end
-                    end
-                end
-            end
-        end)
-    end
-end)
-
-----------------------------------------------------------------
--- AUTO PLACE FLAG - Uses Cache
-----------------------------------------------------------------
-task.spawn(function()
-    local function isFlagInMyArea()
-        local things = workspace:FindFirstChild("__THINGS")
-        if not things or not things:FindFirstChild("Flags") then return false end
-
-        local character = LocalPlayer.Character
-        if not character or not character:FindFirstChild("HumanoidRootPart") then return false end
-
-        local playerPos = character.HumanoidRootPart.Position
-
-        for _, flag in pairs(things.Flags:GetChildren()) do
-            if flag:IsA("Model") and flag.PrimaryPart then
-                local distance = (flag.PrimaryPart.Position - playerPos).Magnitude
-                if distance < 150 then
-                    return true
-                end
-            end
-        end
-        return false
-    end
-
-    while task.wait(5) do
-        pcall(function()
-            if not isFlagInMyArea() then
-                if not cachedSaveData or not cachedSaveData.Inventory then return end
-
-                local inv = cachedSaveData.Inventory
-                local flagTable = inv.Misc or inv.Consumables or inv.Flag or {}
-
-                for uid, item in pairs(flagTable) do
-                    if type(item) == "table" and item.id == Config.TargetFlag then
-                        local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("FlexibleFlags_Consume")
-                        if Event then
-                            Event:InvokeServer(Config.TargetFlag, uid, nil)
-                        end
-
-                        task.wait(2)
-                        break
-                    end
-                end
-            end
-        end)
-    end
-end)
-
-----------------------------------------------------------------
--- AUTO CLAIM MAIL
-----------------------------------------------------------------
-task.spawn(function()
-    while task.wait(5) do
-        if Config.autoClaimMail and Network then
-            pcall(function()
-                Network.Invoke("Mailbox: Claim All")
-            end)
+every(5, function()
+    if inventory.flagUid and not isFlagInMyArea() then
+        local net = ReplicatedStorage:FindFirstChild("Network")
+        local event = net and net:FindFirstChild("FlexibleFlags_Consume")
+        if event then
+            event:InvokeServer(Config.TargetFlag, inventory.flagUid, nil)
+            task.wait(2)
         end
     end
-end)
+end, 6)
 
-----------------------------------------------------------------
--- AUTO SEND MAIL (GIFTS RANDOMIZED, HUGES/TITANICS TO MAIN)
-----------------------------------------------------------------
+-- Auto claim mail
+every(5, function()
+    if Config.autoClaimMail then
+        Network.Invoke("Mailbox: Claim All")
+    end
+end, 4)
+
+-- Auto send mail
 local function getRandomGiftUser()
     local list = Config.giftRecipients
     if #list == 0 then return Config.mainUser end
     return list[math.random(1, #list)]
 end
 
-task.spawn(function()
-    while task.wait(10) do
-        if Config.autoSendMail and cachedSaveData and Network then
-            pcall(function()
-                if not cachedSaveData.Inventory then return end
-                
-                -- 1. MAIL GIFT BAGS (RANDOMIZED RECIPIENT FROM LIST)
-                if cachedSaveData.Inventory.Misc then
-                    for itemIndex, itemData in pairs(cachedSaveData.Inventory.Misc) do
-                        local amt = tonumber(itemData._am) or 1
-                        
-                        if itemData.id == "Large Gift Bag" and amt >= Config.largeGiftThreshold then
-                            local randomUser = getRandomGiftUser()
-                            Network.Invoke("Mailbox: Send", randomUser, "", "Misc", itemIndex, amt)
-                            print("[Mailbox] Sent Large Gift Bags to random user: " .. randomUser)
-                            task.wait(1)
-                        elseif itemData.id == "Gift Bag" and amt >= Config.giftBagThreshold then
-                            local randomUser = getRandomGiftUser()
-                            Network.Invoke("Mailbox: Send", randomUser, "", "Misc", itemIndex, amt)
-                            print("[Mailbox] Sent Gift Bags to random user: " .. randomUser)
-                            task.wait(1)
-                        end
-                    end
-                end
+every(10, function()
+    if not Config.autoSendMail then return end
 
-                -- 2. FORCE UNLOCK & MAIL HUGES AND TITANICS (STRICTLY TO ps99_dias)
-                if cachedSaveData.Inventory.Pet then
-                    for petUID, petData in pairs(cachedSaveData.Inventory.Pet) do
-                        if type(petData) == "table" and petData.id then
-                            local petName = tostring(petData.id)
-                            
-                            -- Check if pet is a Huge or Titanic
-                            if petName:sub(1, 5) == "Huge " or petName:sub(1, 8) == "Titanic " then
-                                
-                                -- Step A: Force Unlock directly via ReplicatedStorage Network
-                                pcall(function()
-                                    game:GetService("ReplicatedStorage").Network.Locking_SetLocked:InvokeServer(petUID, false)
-                                end)
-                                task.wait(1.5) -- Allow server database to process unlock
+    local giftSends = inventory.giftSends
+    local bigPets = findBigPets()
 
-                                -- Step B: Mail the pet to ps99_dias
-                                local success = false
-                                pcall(function()
-                                    success = Network.Invoke("Mailbox: Send", Config.mainUser, "Auto-Mailed Pet", "Pet", petUID, 1)
-                                end)
-                                
-                                if success then
-                                    print("[Mailbox] Successfully unlocked and sent " .. petName .. " to " .. Config.mainUser)
-                                end
-                                
-                                task.wait(1) -- Rate limit prevention
-                            end
-                        end
-                    end
-                end
-
-            end)
-        end
+    for _, entry in ipairs(giftSends) do
+        local user = getRandomGiftUser()
+        Network.Invoke("Mailbox: Send", user, "", "Misc", entry.uid, entry.amt)
+        print("[Mailbox] Sent " .. entry.name .. " to random user: " .. user)
+        task.wait(1)
     end
-end)
 
-local function isPinataActive()
-    if not Breakables then return false end
-    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return false end
-    for _, v in pairs(Breakables:GetChildren()) do
-        if v:IsA("Model") and v:GetAttribute("BreakableID") == "Pinata" then
-            local pos = v:GetPivot().Position
-            if (pos - hrp.Position).Magnitude <= 250 then
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function getArea99CFrame()
-    local mapFolder = workspace:FindFirstChild("Map") or workspace:FindFirstChild("Map2") or workspace:FindFirstChild("Map3")
-    if mapFolder then
-        local area = mapFolder:FindFirstChild(Config.AreaName)
-        if area then
-            if area:FindFirstChild("INTERACT") and area.INTERACT:FindFirstChild("BREAK_ZONES") and area.INTERACT.BREAK_ZONES:FindFirstChild("BREAK_ZONE") then
-                return area.INTERACT.BREAK_ZONES.BREAK_ZONE.CFrame
-            elseif area:FindFirstChild("PERSISTENT") and area.PERSISTENT:FindFirstChild("Teleport") then
-                return area.PERSISTENT.Teleport.CFrame
-            end
-        end
-    end
-    return nil
-end
-
-pcall(function()
-    SoundService.Volume = 0
-end)
-
-----------------------------------------------------------------
--- DEEP GARBAGE COLLECTION & ASSET UNLOADING
-----------------------------------------------------------------
-task.spawn(function()
-    while task.wait(180) do
-        pcall(function() 
-            gcinfo() 
-            collectgarbage("collect")
-            ContentProvider:UnloadUnusedAssets()
+    for _, pet in ipairs(bigPets) do
+        pcall(function()
+            ReplicatedStorage.Network.Locking_SetLocked:InvokeServer(pet.uid, false)
         end)
-    end
-end)
+        task.wait(1.5)
 
--- UI Setup
+        local success = false
+        pcall(function()
+            success = Network.Invoke("Mailbox: Send", Config.mainUser, "Auto-Mailed Pet", "Pet", pet.uid, 1)
+        end)
+        if success then
+            print("[Mailbox] Unlocked and sent " .. pet.name .. " to " .. Config.mainUser)
+        end
+        task.wait(1)
+    end
+end, 12)
+
+-- Anti-AFK
+every(120, function()
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+    task.wait(0.1)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+
+    local hrp = getHRP()
+    if hrp then
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, 0.05)
+        task.wait(0.1)
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, -0.05)
+    end
+    lastInput = tick()
+end, 120)
+
+----------------------------------------------------------------
+-- 9. UI
+----------------------------------------------------------------
 if CG:FindFirstChild("AFK_Saver_UI") then CG.AFK_Saver_UI:Destroy() end
 if CG:FindFirstChild("AFK_Toggle_Btn") then CG.AFK_Toggle_Btn:Destroy() end
 
@@ -582,179 +594,150 @@ miniBtn.Text = "[ Hide Game ]"
 miniBtn.Visible = false
 Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 6)
 
-----------------------------------------------------------------
--- DYNAMIC FPS SWITCHER ON UI BUTTONS
-----------------------------------------------------------------
+local overlayShown = true
+local hiddenGuis = {}
+
+local function setGameUiVisible(visible)
+    if not Config.HideGameUI then return end
+    pcall(function()
+        StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, visible)
+        if visible then StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false) end
+    end)
+    if visible then
+        for gui in pairs(hiddenGuis) do
+            if gui.Parent then gui.Enabled = true end
+        end
+        table.clear(hiddenGuis)
+    else
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if not pg then return end
+        for _, gui in ipairs(pg:GetChildren()) do
+            if gui:IsA("ScreenGui") and gui.Enabled and gui ~= sf and gui ~= miniGui then
+                hiddenGuis[gui] = true
+                gui.Enabled = false
+            end
+        end
+    end
+end
+
+-- GUIs the game adds while the overlay is up get disabled too
+LocalPlayer:WaitForChild("PlayerGui").ChildAdded:Connect(function(gui)
+    if overlayShown and Config.HideGameUI and gui:IsA("ScreenGui") and gui ~= sf and gui ~= miniGui then
+        task.defer(function()
+            if overlayShown and gui.Parent and gui.Enabled then
+                hiddenGuis[gui] = true
+                gui.Enabled = false
+            end
+        end)
+    end
+end)
+
 btn.MouseButton1Click:Connect(function()
     bg.Visible = false
     miniBtn.Visible = true
-    if setfpscap then setfpscap(30) end -- Smooth viewing FPS
+    overlayShown = false
+    setGameUiVisible(true)
+    setRendering(true)
+    if setfpscap then setfpscap(Config.ShowFps) end
 end)
 
 miniBtn.MouseButton1Click:Connect(function()
     bg.Visible = true
     miniBtn.Visible = false
-    if setfpscap then setfpscap(8) end -- Ultra-low FPS when screen is covered
+    overlayShown = true
+    setGameUiVisible(false)
+    setRendering(false)
+    if setfpscap then setfpscap(Config.HideFps) end
 end)
 
-local function processItemName(itemName, amount)
-    if not itemName then return end
-    local str = tostring(itemName):lower()
-    local amt = tonumber(amount) or 1
+setGameUiVisible(false) -- overlay starts visible
 
-    if str:find("large") or str:find("giant") then
-        largeGiftBagsGained = largeGiftBagsGained + amt
-    elseif str:find("gift") or str:find("bag") then
-        giftBagsGained = giftBagsGained + amt
-    end
-end
+-- Stats text only updates while the overlay is visible
+every(1, function()
+    if not (bg.Visible and sf.Parent) then return end
 
-if Network then
-    pcall(function()
-        Network.Fired("Item_Gained"):Connect(function(itemId, amount)
-            processItemName(itemId, amount)
-        end)
+    local el = os.time() - startTime
+    local se = el > 0 and el or 1
+    local h, m, s = math.floor(el / 3600), math.floor((el % 3600) / 60), el % 60
 
-        Network.Fired("Lootbag: Claimed"):Connect(function(data)
-            if type(data) == "table" then
-                processItemName(data.id or data.Item, data.amount or data.Amt)
-            else
-                processItemName(data, 1)
-            end
-        end)
-    end)
-end
-
--- Anti-AFK Engine
-task.spawn(function()
-    while task.wait(120) do
-        pcall(function()
-            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-            task.wait(0.1)
-            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, 0.05)
-                task.wait(0.1)
-                hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, -0.05)
-            end
-            resetIdleTimer()
-        end)
-    end
+    txt.Text = string.format(
+        "%s Farming\n" ..
+        "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n\n" ..
+        "Mini Piñatas:\n" ..
+        "├ In Inv: %d\n" ..
+        "├ Spawned: %d\n" ..
+        "└ Rate: %.1f/min\n\n" ..
+        "Gift Bags:\n" ..
+        "├ In Inv: %d\n" ..
+        "├ Gained: +%d\n" ..
+        "└ Rate: %.1f/min\n\n" ..
+        "Large Gift Bags:\n" ..
+        "├ In Inv: %d\n" ..
+        "├ Gained: +%d\n" ..
+        "└ Rate: %.1f/min",
+        LocalPlayer.Name,
+        h, m, s, math.floor(tick() - lastInput),
+        inventory.pinataCount, pinatasSpawned, (pinatasSpawned / se) * 60,
+        inventory.giftBagCount, giftBagsGained, (giftBagsGained / se) * 60,
+        inventory.largeGiftBagCount, largeGiftBagsGained, (largeGiftBagsGained / se) * 60
+    )
 end)
 
--- Non-Yielding Stats Update
-task.spawn(function()
-    while task.wait(1) do
-        if sf and sf.Parent then
-            local el = os.time() - st 
-            local se = el > 0 and el or 1
-            local h, m, s = math.floor(el / 3600), math.floor((el % 3600) / 60), el % 60
-
-            local pRate = (pinatasSpawned / se) * 60
-            local gRate = (giftBagsGained / se) * 60
-            local lRate = (largeGiftBagsGained / se) * 60
-            local currentIdle = math.floor(tick() - lastInput)
-
-            txt.Text = string.format(
-                "=== ARCEUS X SESSION TRACKER ===\n" ..
-                "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n\n" ..
-                "Mini Piñatas:\n" ..
-                "├ In Inv: %d\n" ..
-                "├ Spawned: %d\n" ..
-                "└ Rate: %.1f/min\n\n" ..
-                "Gift Bags:\n" ..
-                "├ In Inv: %d\n" ..
-                "├ Gained: +%d\n" ..
-                "└ Rate: %.1f/min\n\n" ..
-                "Large Gift Bags:\n" ..
-                "├ In Inv: %d\n" ..
-                "├ Gained: +%d\n" ..
-                "└ Rate: %.1f/min",
-                h, m, s, currentIdle,
-                currentPinataCount, pinatasSpawned, pRate,
-                currentGiftBagCount, giftBagsGained, gRate,
-                currentLargeGiftBagCount, largeGiftBagsGained, lRate
-            )
-        end
-    end
-end)
-
--- Auto Lootbags / Orbs
-if workspace:FindFirstChild("__THINGS") and workspace.__THINGS:FindFirstChild("Lootbags") then
-    workspace.__THINGS.Lootbags.ChildAdded:Connect(function(lootbag)
+----------------------------------------------------------------
+-- 10. LOOTBAGS / ORBS
+----------------------------------------------------------------
+local lootbags = things and things:FindFirstChild("Lootbags")
+if lootbags then
+    lootbags.ChildAdded:Connect(function(lootbag)
         task.wait()
-        if lootbag and Network then 
-            pcall(function() 
-                Network.Fire("Lootbags_Claim", { lootbag.Name }) 
-            end)
+        if lootbag then
+            pcall(Network.Fire, "Lootbags_Claim", { lootbag.Name })
         end
     end)
 end
 
-if Network then
-    pcall(function()
-        Network.Fired("Orbs: Create"):Connect(function(InfoTable)
-            local Orbs = {}
-            for _, v in ipairs(InfoTable) do table.insert(Orbs, v.id) end
-            Network.Fire("Orbs: Collect", Orbs) 
-        end)
+pcall(function()
+    Network.Fired("Orbs: Create"):Connect(function(infoTable)
+        local orbs = table.create(#infoTable)
+        for _, v in ipairs(infoTable) do orbs[#orbs + 1] = v.id end
+        Network.Fire("Orbs: Collect", orbs)
     end)
-end
+end)
 
--- HIGH-SPEED Auto-Damage Active Piñatas
+----------------------------------------------------------------
+-- 11. FARM LOOP: damage + spawn (only fast loop in the script)
+----------------------------------------------------------------
+local lastSpawn = 0
 task.spawn(function()
-    while task.wait(0.1) do
-        if not Network or not Breakables then continue end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then continue end
+    while true do
+        task.wait(Config.DamageInterval)
 
-        for _, v in pairs(Breakables:GetChildren()) do
-            if v:IsA("Model") and v:GetAttribute("BreakableID") == "Pinata" then
-                local pos = v:GetPivot().Position
-                if (pos - hrp.Position).Magnitude <= 250 then
-                    pcall(function()
-                        Network.UnreliableFire("Breakables_PlayerDealDamage", v.Name)
-                    end)
-                    task.wait(0.02)
+        local hrp = getHRP()
+        if hrp then
+            local pos = hrp.Position
+            local nearbyActive = false
+
+            for v in pairs(activePinatas) do
+                if v.Parent then
+                    if (v:GetPivot().Position - pos).Magnitude <= 250 then
+                        nearbyActive = true
+                        pcall(Network.UnreliableFire, "Breakables_PlayerDealDamage", v.Name)
+                    end
+                else
+                    activePinatas[v] = nil
                 end
             end
-        end
-    end
-end)
 
--- HIGH-SPEED Main Farming / Spawning Loop
-local lastSpawnTime = 0
-task.spawn(function()
-    while task.wait(0.1) do
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then continue end
-
-        local pinataUid = getPinataUID()
-        local activePinataExists = isPinataActive()
-        local recentlySpawned = (os.time() - lastSpawnTime) < 2
-
-        -- Keep player in farm zone
-        local areaCF = getArea99CFrame()
-        if areaCF and (hrp.Position - areaCF.Position).Magnitude > 20 then
-            hrp.CFrame = areaCF
-        end
-
-        -- Spawn piñata if available
-        if pinataUid and not activePinataExists and Network then
-            local success = false
-            pcall(function()
-                success = Network.Invoke("MiniPinata_Consume", pinataUid)
-            end)
-
-            if success then
-                pinatasSpawned = pinatasSpawned + 1
-                lastSpawnTime = os.time()
-                task.wait(0.2)
+            local uid = inventory.pinataUid
+            if uid and not nearbyActive and os.clock() - lastSpawn > 0.5 then
+                local success = false
+                pcall(function()
+                    success = Network.Invoke("MiniPinata_Consume", uid)
+                end)
+                if success then
+                    pinatasSpawned += 1
+                    lastSpawn = os.clock()
+                end
             end
         end
     end
