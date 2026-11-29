@@ -39,10 +39,11 @@ getgenv().Config = {
     autoClaimMail = true,
     autoSendMail = true,
     largeGiftThreshold = 20000,
-    giftBagThreshold = 200000,
+    giftBagThreshold = 400000,
 
     -- Tuning
-    DamageInterval = 0.1,   -- seconds between damage ticks
+    DamageInterval = 0.02,  -- seconds between damage hits (several hits are sent per frame when FPS is low)
+    MaxHitsPerFrame = 10,   -- safety cap on hits sent in a single frame
     InventoryInterval = 3,  -- seconds between save-data scans
     HideFps = 8,            -- FPS cap while the black overlay is showing
     ShowFps = 30,           -- FPS cap while the game is shown
@@ -186,16 +187,18 @@ local largeGiftBagsGained = 0
 
 local inventory = {
     pinataCount = 0,
+    diamonds = 0,
     giftBagCount = 0,
     largeGiftBagCount = 0,
     pinataUid = nil,
     flagUid = nil,
-    fruits = {},     -- { {uid=, amount=, name=}, ... }
     giftSends = {},  -- { {uid=, amt=, name=}, ... }
 }
 
 local hasBaseline = false
 local lastGift, lastLarge = 0, 0
+local mailed = { gift = 0, large = 0 } -- bags this script mailed away (added back into the rate)
+local cachedSaveData = nil -- raw save table for the fruit loop
 
 UIS.InputBegan:Connect(function(_, gp) if not gp then lastInput = tick() end end)
 
@@ -244,14 +247,20 @@ local function refreshInventory()
         end
     end
 
-    local fruits = {}
-    if type(inv.Fruit) == "table" then
-        for uid, item in pairs(inv.Fruit) do
-            if type(item) == "table" and (item.id == "Pineapple" or item.id == "Rainbow") then
-                fruits[#fruits + 1] = { uid = uid, amount = tonumber(item._am) or 1, name = item.id }
+    -- Diamonds live in Currency (fall back to id "Currency" only if no "Diamonds" entry exists)
+    local diamonds, fallback = 0, 0
+    if type(inv.Currency) == "table" then
+        for _, item in pairs(inv.Currency) do
+            if type(item) == "table" then
+                if item.id == "Diamonds" then
+                    diamonds += tonumber(item._am) or 0
+                elseif item.id == "Currency" then
+                    fallback += tonumber(item._am) or 0
+                end
             end
         end
     end
+    if diamonds == 0 then diamonds = fallback end
 
     -- Gained = sum of increases, so mailing bags out doesn't freeze the counter.
     if hasBaseline then
@@ -262,11 +271,11 @@ local function refreshInventory()
     lastGift, lastLarge = gift, large
 
     inventory.pinataCount = pinatas
+    inventory.diamonds = diamonds
     inventory.giftBagCount = gift
     inventory.largeGiftBagCount = large
     inventory.pinataUid = pinataUid
     inventory.flagUid = flagUid
-    inventory.fruits = fruits
     inventory.giftSends = giftSends
 end
 
@@ -346,12 +355,20 @@ end
 ----------------------------------------------------------------
 local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
 
--- Rolling rate: samples of the gained counters, kept for RateWindowMin minutes
+-- Rolling NET rate over RateWindowMin minutes, from the bag counts in the inventory.
+-- It goes negative when bags leave faster than they arrive (e.g. being opened).
+-- Bags this script mails away are added back, so mailing doesn't count as a drop.
 local samples = {}
 
+local function bagTotals()
+    return inventory.giftBagCount + mailed.gift, inventory.largeGiftBagCount + mailed.large
+end
+
 local function recordSample()
+    if not hasBaseline then return end -- wait for the first inventory scan
+    local gift, large = bagTotals()
     local now = os.clock()
-    samples[#samples + 1] = { t = now, gift = giftBagsGained, large = largeGiftBagsGained }
+    samples[#samples + 1] = { t = now, gift = gift, large = large }
     local windowStart = now - Config.RateWindowMin * 60
     -- drop old samples but keep the newest one at or before the window start
     while samples[2] and samples[2].t <= windowStart do
@@ -363,8 +380,9 @@ local function windowRates()
     local first = samples[1]
     if not first then return 0, 0 end
     local span = math.max(os.clock() - first.t, 1)
-    return (giftBagsGained - first.gift) / span * 60,
-           (largeGiftBagsGained - first.large) / span * 60
+    local gift, large = bagTotals()
+    return (gift - first.gift) / span * 60,
+           (large - first.large) / span * 60
 end
 
 local function sendToGoogleSheets()
@@ -383,6 +401,7 @@ local function sendToGoogleSheets()
             pinatas = inventory.pinataCount,
             largeBags = inventory.largeGiftBagCount,
             giftBags = inventory.giftBagCount,
+            diamonds = inventory.diamonds,
             largeRate = round1(largeRate), -- per minute, last RateWindowMin minutes
             giftRate = round1(giftRate),   -- per minute, last RateWindowMin minutes
             uptime = math.floor(elapsed / 60),       -- minutes since script start
@@ -445,21 +464,32 @@ every(30, function()
     end
 end, 5)
 
--- Rainbow fruit & pineapple (skip uids consumed recently since the cache can lag)
-local recentlyConsumed = {}
-every(2, function()
-    local net = ReplicatedStorage:FindFirstChild("Network")
-    local event = net and net:FindFirstChild("Fruits: Consume")
-    if not event then return end
-    for _, fruit in ipairs(inventory.fruits) do
-        local last = recentlyConsumed[fruit.uid]
-        if not last or os.clock() - last > 6 then
-            recentlyConsumed[fruit.uid] = os.clock()
-            event:FireServer(fruit.uid, fruit.amount)
-            task.wait(1)
-        end
+-- Raw save-data cache, refreshed every second (the fruit loop below reads this, same as your original)
+every(1, function() cachedSaveData = Save.Get() end)
+
+-- Rainbow fruit & pineapple (your original loop, unchanged)
+task.spawn(function()
+    while task.wait(2) do
+        pcall(function()
+            if cachedSaveData and cachedSaveData.Inventory and cachedSaveData.Inventory.Fruit then
+                for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
+                    if type(itemData) == "table" and itemData.id then
+                        local fruitName = itemData.id
+                        
+                        if fruitName == "Pineapple" or fruitName == "Rainbow" then
+                            local amount = tonumber(itemData._am) or 1
+                            local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
+                            if Event then
+                                Event:FireServer(fruitUID, amount)
+                            end
+                            task.wait(1)
+                        end
+                    end
+                end
+            end
+        end)
     end
-end, 5)
+end)
 
 -- Auto place flag
 local function isFlagInMyArea()
@@ -508,8 +538,15 @@ every(10, function()
 
     for _, entry in ipairs(giftSends) do
         local user = getRandomGiftUser()
-        Network.Invoke("Mailbox: Send", user, "", "Misc", entry.uid, entry.amt)
-        print("[Mailbox] Sent " .. entry.name .. " to random user: " .. user)
+        local ok, sent = pcall(Network.Invoke, "Mailbox: Send", user, "", "Misc", entry.uid, entry.amt)
+        if ok and sent then
+            if entry.name == "Large Gift Bags" then
+                mailed.large += entry.amt
+            else
+                mailed.gift += entry.amt
+            end
+            print("[Mailbox] Sent " .. entry.name .. " to random user: " .. user)
+        end
         task.wait(1)
     end
 
@@ -652,6 +689,14 @@ end)
 
 setGameUiVisible(false) -- overlay starts visible
 
+local function abbreviate(n)
+    local units = { {1e15, "Qa"}, {1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"} }
+    for _, u in ipairs(units) do
+        if n >= u[1] then return string.format("%.2f%s", n / u[1], u[2]) end
+    end
+    return string.format("%d", math.floor(n))
+end
+
 -- Stats text only updates while the overlay is visible
 every(1, function()
     if not (bg.Visible and sf.Parent) then return end
@@ -662,7 +707,8 @@ every(1, function()
 
     txt.Text = string.format(
         "%s Farming\n" ..
-        "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n\n" ..
+        "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n" ..
+        "Diamonds: %s\n\n" ..
         "Mini Piñatas:\n" ..
         "├ In Inv: %d\n" ..
         "├ Spawned: %d\n" ..
@@ -677,6 +723,7 @@ every(1, function()
         "└ Rate: %.1f/min",
         LocalPlayer.Name,
         h, m, s, math.floor(tick() - lastInput),
+        abbreviate(inventory.diamonds),
         inventory.pinataCount, pinatasSpawned, (pinatasSpawned / se) * 60,
         inventory.giftBagCount, giftBagsGained, (giftBagsGained / se) * 60,
         inventory.largeGiftBagCount, largeGiftBagsGained, (largeGiftBagsGained / se) * 60
@@ -708,12 +755,23 @@ end)
 -- 11. FARM LOOP: damage + spawn (only fast loop in the script)
 ----------------------------------------------------------------
 local lastSpawn = 0
+local lastDamage = os.clock()
 task.spawn(function()
     while true do
-        task.wait(Config.DamageInterval)
+        task.wait() -- one frame; hits are batched below so a low FPS cap doesn't limit the hit rate
 
         local hrp = getHRP()
         if hrp then
+            -- How many DamageInterval steps passed since the last frame = hits to send now
+            local now = os.clock()
+            local hits = math.floor((now - lastDamage) / Config.DamageInterval)
+            if hits > Config.MaxHitsPerFrame then
+                hits = Config.MaxHitsPerFrame
+                lastDamage = now
+            else
+                lastDamage += hits * Config.DamageInterval
+            end
+
             local pos = hrp.Position
             local nearbyActive = false
 
@@ -721,7 +779,10 @@ task.spawn(function()
                 if v.Parent then
                     if (v:GetPivot().Position - pos).Magnitude <= 250 then
                         nearbyActive = true
-                        pcall(Network.UnreliableFire, "Breakables_PlayerDealDamage", v.Name)
+                        local name = v.Name
+                        for _ = 1, hits do
+                            pcall(Network.UnreliableFire, "Breakables_PlayerDealDamage", name)
+                        end
                     end
                 else
                     activePinatas[v] = nil
