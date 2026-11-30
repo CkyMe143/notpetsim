@@ -566,7 +566,7 @@ end, 5)
 -- Raw save-data cache, refreshed every second
 every(1, function() cachedSaveData = Save.Get() end)
 
--- Rainbow fruit & pineapple (using Network.Fire wrapper)
+-- Rainbow fruit & pineapple (direct FireServer + capped to 20 per batch)
 task.spawn(function()
     while task.wait(2) do
         pcall(function()
@@ -574,10 +574,11 @@ task.spawn(function()
                 for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
                     if type(itemData) == "table" and itemData.id then
                         local fruitName = itemData.id
-                        
+
                         if fruitName == "Pineapple" or fruitName == "Rainbow" then
                             local amount = tonumber(itemData._am) or 1
-                            Network.Fire("Fruits: Consume", fruitUID, amount)
+                            local toEat = math.min(amount, 20)
+                            game:GetService("ReplicatedStorage").Network["Fruits: Consume"]:FireServer(fruitUID, toEat)
                             task.wait(1)
                         end
                     end
