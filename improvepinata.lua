@@ -563,10 +563,10 @@ every(30, function()
     end
 end, 5)
 
--- Raw save-data cache, refreshed every second (the fruit loop below reads this, same as your original)
+-- Raw save-data cache, refreshed every second
 every(1, function() cachedSaveData = Save.Get() end)
 
--- Rainbow fruit & pineapple (your original loop, unchanged)
+-- Rainbow fruit & pineapple (using Network.Fire wrapper)
 task.spawn(function()
     while task.wait(2) do
         pcall(function()
@@ -577,10 +577,7 @@ task.spawn(function()
                         
                         if fruitName == "Pineapple" or fruitName == "Rainbow" then
                             local amount = tonumber(itemData._am) or 1
-                            local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
-                            if Event then
-                                Event:FireServer(fruitUID, amount)
-                            end
+                            Network.Fire("Fruits: Consume", fruitUID, amount)
                             task.wait(1)
                         end
                     end
