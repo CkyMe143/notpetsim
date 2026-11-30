@@ -8,7 +8,7 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
-repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+repeat task.wait(0.5) until LocalPlayer
 
 ----------------------------------------------------------------
 -- CONFIG
@@ -16,7 +16,7 @@ repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.
 getgenv().SniperConfig = {
     TargetItemId = "Mini Pinata",
     MaxPriceEach = 125000,    -- buy any Mini Pinata listed at <= 125k gems each
-    WebhookUrl = "https://discord.com/api/webhooks/1506534806706716733/ot9WzgelVeAlkulrG3SqD6rOJWDqqX4-LEGocgNt1q-YDgCdcXECBOGpq86gNNZN9sVT",
+    WebhookUrl = "YOUR_DISCORD_WEBHOOK_URL_HERE",
 
     -- Balance Protection (Safeguard 1)
     AutoStopWhenBroke = true, -- stop server hopping when diamonds < MaxPriceEach
@@ -34,18 +34,38 @@ getgenv().SniperConfig = {
 local Config = getgenv().SniperConfig
 local PLAZA_PLACE_ID = 15502339080 -- Normal Trading Plaza (Pro Plaza is 15588442388)
 
+-- If executed in World 1 / 2 / 3 instead of Trading Plaza, travel there immediately
+if game.PlaceId ~= PLAZA_PLACE_ID and game.PlaceId ~= 15588442388 then
+    print("[Sniper] In normal world — traveling to Trading Plaza...")
+    task.wait(3)
+    pcall(function()
+        local net = ReplicatedStorage:WaitForChild("Network", 10)
+        local travel = net and net:FindFirstChild("Travel to Trading Plaza")
+        if travel then
+            travel:InvokeServer()
+        end
+    end)
+    task.wait(4)
+    pcall(function()
+        TeleportService:Teleport(PLAZA_PLACE_ID, LocalPlayer)
+    end)
+    return
+end
+
+repeat task.wait(1) until LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
 ----------------------------------------------------------------
 -- 1. CORE MODULES
 ----------------------------------------------------------------
-local Library = ReplicatedStorage:WaitForChild("Library", 15)
-local Client = Library and Library:WaitForChild("Client", 15)
+local Library = ReplicatedStorage:WaitForChild("Library", 20)
+local Client = Library and Library:WaitForChild("Client", 20)
 if not Client then
     warn("[Sniper] Failed to locate Client Library!")
     return
 end
 
 local Network, Save, BoothCmds
-for _ = 1, 10 do
+for _ = 1, 15 do
     pcall(function()
         Network = require(Client:WaitForChild("Network", 5))
         Save = require(Client:WaitForChild("Save", 5))
@@ -272,3 +292,189 @@ local function loadVisitedServers()
     local now = os.time()
     local valid = {}
     if readfile and isfile and isfile(HISTORY_FILE) then
+        local ok, raw = pcall(readfile, HISTORY_FILE)
+        if ok and raw then
+            local decOk, data = pcall(HttpService.JSONDecode, HttpService, raw)
+            if decOk and type(data) == "table" then
+                for jobId, timestamp in pairs(data) do
+                    if type(timestamp) == "number" and (now - timestamp) < Config.ServerCooldownSec then
+                        valid[jobId] = timestamp
+                    end
+                end
+            end
+        end
+    end
+    valid[game.JobId] = now
+    return valid
+end
+
+local function saveVisitedServers(visited)
+    if writefile then
+        pcall(function()
+            writefile(HISTORY_FILE, HttpService:JSONEncode(visited))
+        end)
+    end
+end
+
+local visitedServers = loadVisitedServers()
+saveVisitedServers(visitedServers)
+
+local function serverHop()
+    if not Config.AutoServerHop or isTeleporting then return end
+    isTeleporting = true
+    teleportStartedAt = os.clock()
+    print("[Sniper] Searching for an unvisited Trading Plaza server...")
+
+    visitedServers = loadVisitedServers()
+    local sortOrder = Config.PreferLowPop and "Asc" or "Desc"
+    local cursor = ""
+    local candidates = {}
+
+    for _ = 1, 5 do
+        local apiUrl = string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&excludeFullGames=true&limit=50&cursor=%s",
+            PLAZA_PLACE_ID,
+            sortOrder,
+            cursor
+        )
+
+        local ok, res = pcall(function()
+            if httpRequest then
+                return httpRequest({ Url = apiUrl, Method = "GET" })
+            else
+                return { Body = game:HttpGet(apiUrl) }
+            end
+        end)
+
+        if ok and res and res.Body then
+            local decodedOk, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
+            if decodedOk and type(data) == "table" and type(data.data) == "table" then
+                for _, srv in ipairs(data.data) do
+                    if srv.id and not visitedServers[srv.id] and (srv.playing or 0) < (srv.maxPlayers or 50) - 2 then
+                        candidates[#candidates + 1] = srv.id
+                    end
+                end
+                if not data.nextPageCursor or data.nextPageCursor == "" then
+                    break
+                end
+                cursor = data.nextPageCursor
+            else
+                break
+            end
+        else
+            break
+        end
+        task.wait(0.25)
+    end
+
+    if #candidates > 0 then
+        local chosenJobId = candidates[math.random(1, #candidates)]
+        visitedServers[chosenJobId] = os.time()
+        saveVisitedServers(visitedServers)
+
+        print(string.format("[Sniper] Hopping to %s (%d unvisited servers found)", chosenJobId, #candidates))
+        pcall(function()
+            TeleportService:TeleportToPlaceInstance(PLAZA_PLACE_ID, chosenJobId, LocalPlayer)
+        end)
+    else
+        print("[Sniper] All listed servers visited recently — resetting history and hopping...")
+        saveVisitedServers({ [game.JobId] = os.time() })
+        pcall(function()
+            TeleportService:Teleport(PLAZA_PLACE_ID, LocalPlayer)
+        end)
+    end
+end
+
+-- Layer 1: Immediate API teleport failure
+TeleportService.TeleportInitFailed:Connect(function(_, teleportResult, errorMessage)
+    warn(string.format("[Sniper] TeleportInitFailed (%s: %s) — retrying...", tostring(teleportResult), tostring(errorMessage)))
+    isTeleporting = false
+    task.wait(Config.HopRetrySec)
+    serverHop()
+end)
+
+-- Layer 2: Mid-teleport state failure (e.g., server filled while loading)
+LocalPlayer.OnTeleport:Connect(function(teleportState)
+    if teleportState == Enum.TeleportState.Failed then
+        warn("[Sniper] OnTeleport Failed mid-transfer — retrying...")
+        isTeleporting = false
+        task.wait(Config.HopRetrySec)
+        serverHop()
+    end
+end)
+
+----------------------------------------------------------------
+-- 5. MAIN LOOP
+----------------------------------------------------------------
+task.spawn(function()
+    -- Safeguard 2: Wait for save data + booth replication after slow loading screens
+    print("[Sniper] Waiting for save data & plaza booths to load...")
+    local diamonds, pinatas = nil, nil
+    for _ = 1, 25 do
+        diamonds, pinatas = getDiamondsAndPinatas()
+        if diamonds ~= nil then break end
+        task.wait(0.5)
+    end
+
+    -- Wait until at least one booth replicates (or max 8s), then give JoinLoadDelaySec extra buffer
+    for _ = 1, 16 do
+        if next(getAllBoothStates()) ~= nil then break end
+        task.wait(0.5)
+    end
+    task.wait(Config.JoinLoadDelaySec)
+
+    print(string.format(
+        "[Sniper] Ready! Gems: %s | Piñatas: %s | Scanning for <= %s",
+        formatNumber(diamonds or 0),
+        formatNumber(pinatas or 0),
+        formatNumber(Config.MaxPriceEach)
+    ))
+
+    lastActivity = os.clock()
+    local brokeAlertSent = false
+
+    while true do
+        local currentGems, currentPinatas = getDiamondsAndPinatas()
+        currentGems = currentGems or 0
+        currentPinatas = currentPinatas or 0
+
+        -- Safeguard 1: Pause hopping if out of diamonds
+        if Config.AutoStopWhenBroke and currentGems < Config.MaxPriceEach then
+            if not brokeAlertSent then
+                warn(string.format("[Sniper] Out of Diamonds (%s < %s). Pausing server hops.", formatNumber(currentGems), formatNumber(Config.MaxPriceEach)))
+                sendOutOfGemsWebhook(currentGems, currentPinatas)
+                brokeAlertSent = true
+            end
+            lastActivity = os.clock()
+            task.wait(5)
+        else
+            if brokeAlertSent then
+                print("[Sniper] Diamonds replenished! Resuming sniper...")
+                brokeAlertSent = false
+                lastActivity = os.clock()
+            end
+
+            local boughtSomething = scanAllBooths()
+
+            -- Layer 3: Stuck-teleport watchdog (if >HopTimeoutSec passed and still in same server)
+            if isTeleporting and (os.clock() - teleportStartedAt >= Config.HopTimeoutSec) then
+                warn("[Sniper] Teleport timed out / hung silently — forcing retry...")
+                isTeleporting = false
+                serverHop()
+            elseif not boughtSomething and not isTeleporting and Config.AutoServerHop then
+                if os.clock() - lastActivity >= Config.ScanTimeSec then
+                    serverHop()
+                end
+            end
+        end
+
+        -- Anti-AFK
+        if os.clock() - lastActivity > 90 then
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+            task.wait(0.1)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+        end
+
+        task.wait(0.5)
+    end
+end)
