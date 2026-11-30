@@ -30,9 +30,6 @@ getgenv().Config = {
     autoSendMail = true,
     minGemsToSend = 1000000000, -- minimum 1 billion gems to mail
     autoOpenLargeBags = true,   -- open Large Gift Bags, 100 at a time
-    autoCombineGiftBags = true, -- combine Gift Bags into Large Gift Bags (ForgeMachine_Activate)
-    giftBagsPerLarge = 4,       -- Gift Bags needed for 1 Large Gift Bag
-    keepGiftBags = 0,           -- Gift Bags to leave uncombined
 
     -- Tuning
     DamageInterval = 0.02,  -- seconds between damage hits (several hits are sent per frame when FPS is low)
@@ -186,14 +183,11 @@ local inventory = {
     pinataUid = nil,
     flagUid = nil,
     openableLarge = 0, -- Large Gift Bag count (id exactly "Large Gift Bag")
-    giftBagUid = nil,  -- biggest Gift Bag stack (uid) and its size, for combining
-    giftBagStack = 0,
-    scanCount = 0,     -- increments on every inventory scan
 }
 
 local hasBaseline = false
 local lastGift, lastLarge = 0, 0
-local mailed = { gift = 0, large = 0 } -- bags this script mailed away or combined (added back into the rate)
+local mailed = { gift = 0, large = 0 } -- bags this script mailed away (added back into the rate)
 local cachedSaveData = nil -- raw save table for the fruit loop
 
 UIS.InputBegan:Connect(function(_, gp) if not gp then lastInput = tick() end end)
@@ -211,7 +205,6 @@ local function refreshInventory()
     local pinataUid, flagUid
     local pinatas, gift, large = 0, 0, 0
     local openable = 0
-    local giftUid, giftStack = nil, 0
 
     for _, catName in ipairs(FLAG_CATEGORIES) do
         local cat = inv[catName]
@@ -229,10 +222,6 @@ local function refreshInventory()
                             large += amt
                         elseif idLower == "gift bag" then
                             gift += amt
-                            if amt > giftStack then
-                                giftStack = amt
-                                giftUid = uid
-                            end
                         elseif idLower == "mini pinata" then
                             pinatas += amt
                             pinataUid = pinataUid or uid
@@ -276,9 +265,6 @@ local function refreshInventory()
     inventory.pinataUid = pinataUid
     inventory.flagUid = flagUid
     inventory.openableLarge = openable
-    inventory.giftBagUid = giftUid
-    inventory.giftBagStack = giftStack
-    inventory.scanCount += 1
 end
 
 -- Pets are the biggest table in the save, so scan them only when the mail job needs them
@@ -345,28 +331,64 @@ end
 ----------------------------------------------------------------
 -- 6. FARM ZONE (cached)
 ----------------------------------------------------------------
-local areaPart
+local areaPart, areaKind
+local MAP_FOLDERS = { "Map", "Map2", "Map3" }
+
+-- Look in every map folder for the area (the original only looked in the first one that exists)
+local function findArea()
+    for _, name in ipairs(MAP_FOLDERS) do
+        local folder = Workspace:FindFirstChild(name)
+        local area = folder and folder:FindFirstChild(Config.AreaName)
+        if area then return area end
+    end
+    return nil
+end
+
 local function getAreaPart()
-    if areaPart and areaPart:IsDescendantOf(Workspace) then return areaPart end
-    areaPart = nil
-    local mapFolder = Workspace:FindFirstChild("Map") or Workspace:FindFirstChild("Map2") or Workspace:FindFirstChild("Map3")
-    local area = mapFolder and mapFolder:FindFirstChild(Config.AreaName)
+    -- Keep the break zone once found. While only the teleport pad is known, look again
+    -- every call so the break zone is picked up as soon as it streams in.
+    if areaPart and areaKind == "BREAK_ZONE" and areaPart:IsDescendantOf(Workspace) then
+        return areaPart
+    end
+    areaPart, areaKind = nil, nil
+
+    local area = findArea()
     if not area then return nil end
 
     local interact = area:FindFirstChild("INTERACT")
     local zones = interact and interact:FindFirstChild("BREAK_ZONES")
     local zone = zones and zones:FindFirstChild("BREAK_ZONE")
     if zone then
-        areaPart = zone
+        areaPart, areaKind = zone, "BREAK_ZONE"
         return areaPart
     end
+
     local persistent = area:FindFirstChild("PERSISTENT")
     local tp = persistent and persistent:FindFirstChild("Teleport")
     if tp then
-        areaPart = tp
+        areaPart, areaKind = tp, "TELEPORT"
         return areaPart
     end
     return nil
+end
+
+-- Text for the overlay, so you can see what the script found without opening Dex
+local function zoneStatus()
+    if areaKind == "BREAK_ZONE" then return "break zone found" end
+    if areaKind then return "teleport pad only" end
+    local similar = {}
+    for _, name in ipairs(MAP_FOLDERS) do
+        local folder = Workspace:FindFirstChild(name)
+        if folder then
+            for _, child in ipairs(folder:GetChildren()) do
+                if #similar < 3 and child.Name:find("98", 1, true) then
+                    similar[#similar + 1] = child.Name
+                end
+            end
+        end
+    end
+    if #similar > 0 then return "NOT FOUND, similar: " .. table.concat(similar, ", ") end
+    return "NOT FOUND"
 end
 
 ----------------------------------------------------------------
@@ -541,33 +563,6 @@ every(5, function()
         Network.Invoke("Mailbox: Claim All")
     end
 end, 4)
-
--- Combine Gift Bags into Large Gift Bags through the forge machine remote.
--- Uses the biggest Gift Bag stack, in whole sets of giftBagsPerLarge, and waits for a fresh
--- inventory scan between calls so stale data can't trigger a repeat.
-local lastCombineScan = -1
-every(5, function()
-    if not Config.autoCombineGiftBags then return end
-    if inventory.scanCount == lastCombineScan then return end
-
-    local uid = inventory.giftBagUid
-    local per = Config.giftBagsPerLarge
-    local use = math.floor((inventory.giftBagStack - Config.keepGiftBags) / per) * per
-    if not uid or use < per then return end
-
-    local net = ReplicatedStorage:FindFirstChild("Network")
-    local remote = net and net:FindFirstChild("ForgeMachine_Activate")
-    if not remote then return end
-
-    lastCombineScan = inventory.scanCount
-    local ok, result = pcall(function()
-        return remote:InvokeServer("Large Gift Bag", { [uid] = use })
-    end)
-    if ok and result ~= false then
-        mailed.gift += use -- consumed by us, so it must not look like a falling rate
-        print("[Forge] Combined " .. use .. " Gift Bags into Large Gift Bags")
-    end
-end, 7)
 
 -- Auto open Large Gift Bags (100 at a time), only while the inventory shows some
 every(0.5, function()
@@ -750,7 +745,8 @@ every(1, function()
     txt.Text = string.format(
         "%s Farming\n" ..
         "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n" ..
-        "Diamonds: %s\n\n" ..
+        "Diamonds: %s\n" ..
+        "Zone: %s\n\n" ..
         "Mini Piñatas:\n" ..
         "├ In Inv: %d\n" ..
         "├ Spawned: %d\n" ..
@@ -766,6 +762,7 @@ every(1, function()
         LocalPlayer.Name,
         h, m, s, math.floor(tick() - lastInput),
         abbreviate(inventory.diamonds),
+        zoneStatus(),
         inventory.pinataCount, pinatasSpawned, (pinatasSpawned / se) * 60,
         inventory.giftBagCount, giftBagsGained, (giftBagsGained / se) * 60,
         inventory.largeGiftBagCount, largeGiftBagsGained, (largeGiftBagsGained / se) * 60
