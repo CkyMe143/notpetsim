@@ -23,7 +23,7 @@ getgenv().Config = {
     AreaName = "99 | Rainbow Road",
     GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
 
-    TargetFlag = "Exotic Treasure Flag",
+    TargetFlag = "Fortune Flag",
 
     mainUser = "Ps99_dias", -- everything is mailed here: Huges, Titanics and gift bags
     autoClaimMail = true,
@@ -551,7 +551,7 @@ end, 5)
 -- Raw save-data cache, refreshed every second (the fruit loop below reads this, same as your original)
 every(1, function() cachedSaveData = Save.Get() end)
 
--- Rainbow fruit & pineapple (your original loop, unchanged)
+-- Rainbow fruit & pineapple (direct FireServer + capped to 20 per batch)
 task.spawn(function()
     while task.wait(2) do
         pcall(function()
@@ -559,13 +559,11 @@ task.spawn(function()
                 for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
                     if type(itemData) == "table" and itemData.id then
                         local fruitName = itemData.id
-                        
+
                         if fruitName == "Pineapple" or fruitName == "Rainbow" then
                             local amount = tonumber(itemData._am) or 1
-                            local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
-                            if Event then
-                                Event:FireServer(fruitUID, amount)
-                            end
+                            local toEat = math.min(amount, 20)
+                            game:GetService("ReplicatedStorage").Network["Fruits: Consume"]:FireServer(fruitUID, toEat)
                             task.wait(1)
                         end
                     end
