@@ -38,7 +38,9 @@ getgenv().Config = {
     HideFps = 8,            -- FPS cap while the black overlay is showing
     ShowFps = 30,           -- FPS cap while the game is shown
     RateWindowMin = 10,     -- minutes used for the rolling rate sent to the sheet
-    StripMap = true,        -- one-time pass at start that hides/strips map objects
+    StripMap = true,        -- pass at start (and on a timer) that hides/strips map objects
+    StripMemory = true,     -- also clear texture, mesh, sound and clothing references to free RAM (needs StripMap)
+    StripEverySec = 300,    -- re-run the strip this often (seconds) to catch newly loaded objects
     HideGameUI = true,      -- disable the game's own GUI while the black overlay is up
 }
 
@@ -76,6 +78,8 @@ if Terrain then
 end
 
 -- Per-class handler lookup: IsA chain runs once per ClassName, then it's a table hit.
+-- StripMemory clears texture / mesh / sound references but keeps the instances, so game
+-- scripts that index them don't error, and the engine can release the assets from RAM.
 local function hidePart(v)
     v.Material = Enum.Material.Plastic
     v.Transparency = 1
@@ -84,13 +88,46 @@ end
 local function hideMeshPart(v)
     hidePart(v)
     v.TextureID = ""
+    if Config.StripMemory then v.RenderFidelity = Enum.RenderFidelity.Performance end
 end
-local function hideDecal(v) v.Transparency = 1 end
+local function hideDecal(v)
+    v.Transparency = 1
+    if Config.StripMemory then v.Texture = "" end
+end
 local function disable(v) v.Enabled = false end
-local function clearSpecialMesh(v) v.TextureId = "" end
+local function clearEmitter(v) -- ParticleEmitter, Trail, Beam
+    v.Enabled = false
+    if Config.StripMemory then v.Texture = "" end
+end
+local function clearSpecialMesh(v)
+    v.TextureId = ""
+    if Config.StripMemory then v.MeshId = "" end
+end
 local function shrinkExplosion(v)
     v.BlastPressure = 1
     v.BlastRadius = 1
+end
+local function clearSurfaceAppearance(v)
+    v.ColorMap = ""
+    v.NormalMap = ""
+    v.MetalnessMap = ""
+    v.RoughnessMap = ""
+end
+local function clearSound(v)
+    v:Stop()
+    v.Volume = 0
+    v.SoundId = ""
+end
+local function clearShirt(v) v.ShirtTemplate = "" end
+local function clearPants(v) v.PantsTemplate = "" end
+local function clearShirtGraphic(v) v.Graphic = "" end
+local function clearSky(v)
+    v.SkyboxBk = ""
+    v.SkyboxDn = ""
+    v.SkyboxFt = ""
+    v.SkyboxLf = ""
+    v.SkyboxRt = ""
+    v.SkyboxUp = ""
 end
 
 local classHandlers = {}
@@ -98,10 +135,18 @@ local function resolveHandler(v)
     if v:IsA("MeshPart") then return hideMeshPart
     elseif v:IsA("BasePart") then return hidePart
     elseif v:IsA("Decal") or v:IsA("Texture") then return hideDecal
-    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Fire")
-        or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then return disable
+    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then return clearEmitter
+    elseif v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then return disable
     elseif v:IsA("SpecialMesh") then return clearSpecialMesh
     elseif v:IsA("Explosion") then return shrinkExplosion
+    elseif Config.StripMemory then
+        if v:IsA("SurfaceAppearance") then return clearSurfaceAppearance
+        elseif v:IsA("Sound") then return clearSound
+        elseif v:IsA("Shirt") then return clearShirt
+        elseif v:IsA("Pants") then return clearPants
+        elseif v:IsA("ShirtGraphic") then return clearShirtGraphic
+        elseif v:IsA("Sky") then return clearSky
+        end
     end
     return false
 end
@@ -116,17 +161,25 @@ local function optimizeObject(v)
     if handler then pcall(handler, v) end
 end
 
--- One-time pass only. No DescendantAdded listener: with 3D rendering off, new objects
--- don't need touching, and a listener would run Lua for every spawn in the farm zone.
-if Config.StripMap then
-    task.spawn(function()
-        local n = 0
-        for _, v in ipairs(Workspace:GetDescendants()) do
+-- Chunked pass over the world, lighting and sound service. Runs once at start and again
+-- on a timer (section 8) instead of a DescendantAdded listener, which would run Lua for
+-- every object that spawns in the farm zone.
+local function stripWorkspace()
+    local n = 0
+    for _, root in ipairs({ Workspace, Lighting, SoundService }) do
+        for _, v in ipairs(root:GetDescendants()) do
             optimizeObject(v)
             n += 1
             if n % 500 == 0 then task.wait() end -- don't freeze the client on big maps
         end
-    end)
+    end
+end
+
+if Config.StripMap then
+    task.spawn(stripWorkspace)
+end
+if Config.StripMemory then
+    pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
 end
 
 setRendering(false) -- overlay is up by default, no point rendering the world
@@ -482,6 +535,11 @@ end)
 
 -- Inventory scan
 every(Config.InventoryInterval, refreshInventory)
+
+-- Re-run the strip now and then so newly streamed-in objects get cleaned too
+if Config.StripMap then
+    every(Config.StripEverySec, stripWorkspace, Config.StripEverySec)
+end
 
 -- Sheets sync
 every(15, recordSample)
