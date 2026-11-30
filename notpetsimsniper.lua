@@ -16,12 +16,12 @@ repeat task.wait(0.5) until LocalPlayer
 getgenv().SniperConfig = {
     TargetItemId = "Mini Pinata",
     MaxPriceEach = 125000,    -- buy any Mini Pinata listed at <= 125k gems each
-    WebhookUrl = "YOUR_DISCORD_WEBHOOK_URL_HERE",
+    WebhookUrl = "https://discord.com/api/webhooks/1506534806706716733/ot9WzgelVeAlkulrG3SqD6rOJWDqqX4-LEGocgNt1q-YDgCdcXECBOGpq86gNNZN9sVT",
 
-    -- Balance Protection (Safeguard 1)
+    -- Balance Protection
     AutoStopWhenBroke = true, -- stop server hopping when diamonds < MaxPriceEach
 
-    -- Timing & Server Hopping (Safeguards 2 & 3)
+    -- Timing & Server Hopping
     AutoServerHop = true,
     JoinLoadDelaySec = 6,     -- extra wait after loading screen so all booths replicate
     ScanTimeSec = 8,          -- seconds to scan booths after load delay before hopping
@@ -98,7 +98,7 @@ end
 local function getDiamondsAndPinatas()
     local ok, data = pcall(Save.Get)
     if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then
-        return nil, nil -- nil indicates save data hasn't finished loading yet
+        return nil, nil
     end
     local inv = data.Inventory
 
@@ -146,7 +146,7 @@ local function sendSnipeWebhook(qty, priceEach, totalCost, remainingGems, totalP
         username = "PS99 Piñata Sniper",
         embeds = {{
             title = "🎉 Sniped Mini Piñatas!",
-            color = 5763719, -- Green
+            color = 5763719,
             fields = {
                 { name = "Account", value = LocalPlayer.Name, inline = true },
                 { name = "Quantity Bought", value = formatNumber(qty) .. "x", inline = true },
@@ -167,12 +167,28 @@ local function sendOutOfGemsWebhook(remainingGems, totalPinatas)
         embeds = {{
             title = "🛑 Sniper Paused — Out of Diamonds",
             description = "Diamond balance dropped below **" .. formatNumber(Config.MaxPriceEach) .. " 💎**. Server hopping paused until balance increases.",
-            color = 15548997, -- Red
+            color = 15548997,
             fields = {
                 { name = "Account", value = LocalPlayer.Name, inline = true },
                 { name = "Remaining Gems", value = formatNumber(remainingGems) .. " 💎", inline = true },
                 { name = "Piñatas in Inv", value = formatNumber(totalPinatas), inline = true },
             },
+            footer = { text = "Server ID: " .. game.JobId },
+            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        }}
+    })
+end
+
+local debugAlertSent = false
+local function sendDebugWebhook(msg)
+    if debugAlertSent then return end
+    debugAlertSent = true
+    postWebhookPayload({
+        username = "PS99 Piñata Sniper",
+        embeds = {{
+            title = "⚠️ Sniper Diagnostic Note",
+            description = msg,
+            color = 16776960,
             footer = { text = "Server ID: " .. game.JobId },
             timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         }}
@@ -196,10 +212,34 @@ local function getAllBoothStates()
     return {}
 end
 
+local function extractItemInfo(listing)
+    local itemObj = listing.Item
+    if type(itemObj) ~= "table" then return nil, 1 end
+
+    local id, amount
+    if type(itemObj._data) == "table" then
+        id = itemObj._data.id
+        amount = itemObj._data._am
+    end
+    if not id and itemObj.id then
+        id = itemObj.id
+        amount = itemObj._am
+    end
+    if not id and type(itemObj.GetId) == "function" then
+        pcall(function() id = itemObj:GetId() end)
+    end
+    if not amount and type(itemObj.GetAmount) == "function" then
+        pcall(function() amount = itemObj:GetAmount() end)
+    end
+
+    return id, tonumber(amount) or 1
+end
+
 local function tryPurchaseListing(ownerUserId, listingUid, listing)
     if attemptedListings[listingUid] then return false end
-    local itemData = listing.Item and listing.Item._data
-    if type(itemData) ~= "table" or itemData.id ~= Config.TargetItemId then
+
+    local itemId, availableQty = extractItemInfo(listing)
+    if itemId ~= Config.TargetItemId then
         return false
     end
 
@@ -208,7 +248,6 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
         return false
     end
 
-    local availableQty = tonumber(itemData._am) or 1
     local currentGems = getDiamondsAndPinatas() or 0
     local maxAffordable = math.floor(currentGems / priceEach)
     if maxAffordable <= 0 then
@@ -224,20 +263,30 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
     if listedAt > 0 then
         local elapsedSinceList = Workspace:GetServerTimeNow() - listedAt
         if elapsedSinceList < 3.05 then
-            print(string.format("[Sniper] Waiting %.1fs for booth lock...", 3.05 - elapsedSinceList))
             task.wait(3.05 - elapsedSinceList)
         end
     end
 
-    print(string.format("[Sniper] Attempting to buy %dx %s @ %d each...", buyQty, Config.TargetItemId, priceEach))
-
+    -- Try primary Booths_Buy format: (ownerUserId, { [listingUid] = buyQty })
     local ok, success, err = pcall(function()
         return Network.Invoke("Booths_Buy", ownerUserId, { [listingUid] = buyQty })
     end)
 
+    -- Fallback format if PS99 expects (ownerUserId, listingUid, buyQty)
+    if not (ok and success) then
+        local ok2, success2, err2 = pcall(function()
+            return Network.Invoke("Booths_Buy", ownerUserId, listingUid, buyQty)
+        end)
+        if ok2 and success2 then
+            ok, success, err = ok2, success2, err2
+        else
+            err = tostring(err) .. " | fallback: " .. tostring(err2)
+        end
+    end
+
     if ok and success then
         local totalCost = buyQty * priceEach
-        task.wait(0.35) -- brief pause so Save.Get reflects updated balance
+        task.wait(0.35)
         local remainingGems, totalPinatas = getDiamondsAndPinatas()
         remainingGems = remainingGems or math.max(0, currentGems - totalCost)
         totalPinatas = totalPinatas or 0
@@ -245,7 +294,12 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
         sendSnipeWebhook(buyQty, priceEach, totalCost, remainingGems, totalPinatas)
         return true
     else
-        warn("[Sniper] Purchase failed / already sold: " .. tostring(err or "unknown"))
+        local failMsg = string.format(
+            "Saw `%dx %s` @ `%s` gems (Owner: `%s`, UID: `%s`) but `Booths_Buy` failed: `%s`",
+            buyQty, tostring(itemId), formatNumber(priceEach), tostring(ownerUserId), tostring(listingUid), tostring(err)
+        )
+        warn("[Sniper] " .. failMsg)
+        sendDebugWebhook(failMsg)
         return false
     end
 end
@@ -256,14 +310,17 @@ local function scanAllBooths()
     local foundAny = false
 
     local booths = getAllBoothStates()
-    for ownerId, boothData in pairs(booths) do
-        local numericOwner = tonumber(ownerId)
-        if numericOwner and numericOwner ~= LocalPlayer.UserId and type(boothData) == "table" and type(boothData.Listings) == "table" then
-            for listingUid, listing in pairs(boothData.Listings) do
-                if type(listing) == "table" then
-                    if tryPurchaseListing(numericOwner, listingUid, listing) then
-                        foundAny = true
-                        task.wait(0.25)
+    for ownerKey, boothData in pairs(booths) do
+        if type(boothData) == "table" and type(boothData.Listings) == "table" then
+            -- Resolve actual player UserId (boothData.Owner if present, otherwise numeric key)
+            local ownerUserId = tonumber(boothData.Owner) or tonumber(ownerKey) or ownerKey
+            if ownerUserId ~= LocalPlayer.UserId then
+                for listingUid, listing in pairs(boothData.Listings) do
+                    if type(listing) == "table" then
+                        if tryPurchaseListing(ownerUserId, listingUid, listing) then
+                            foundAny = true
+                            task.wait(0.25)
+                        end
                     end
                 end
             end
@@ -274,7 +331,6 @@ local function scanAllBooths()
     return foundAny
 end
 
--- Real-time listener for new listings while in the server
 pcall(function()
     Network.Fired("Booths_Broadcast"):Connect(function()
         task.defer(scanAllBooths)
@@ -385,7 +441,6 @@ local function serverHop()
     end
 end
 
--- Layer 1: Immediate API teleport failure
 TeleportService.TeleportInitFailed:Connect(function(_, teleportResult, errorMessage)
     warn(string.format("[Sniper] TeleportInitFailed (%s: %s) — retrying...", tostring(teleportResult), tostring(errorMessage)))
     isTeleporting = false
@@ -393,7 +448,6 @@ TeleportService.TeleportInitFailed:Connect(function(_, teleportResult, errorMess
     serverHop()
 end)
 
--- Layer 2: Mid-teleport state failure (e.g., server filled while loading)
 LocalPlayer.OnTeleport:Connect(function(teleportState)
     if teleportState == Enum.TeleportState.Failed then
         warn("[Sniper] OnTeleport Failed mid-transfer — retrying...")
@@ -407,7 +461,6 @@ end)
 -- 5. MAIN LOOP
 ----------------------------------------------------------------
 task.spawn(function()
-    -- Safeguard 2: Wait for save data + booth replication after slow loading screens
     print("[Sniper] Waiting for save data & plaza booths to load...")
     local diamonds, pinatas = nil, nil
     for _ = 1, 25 do
@@ -416,15 +469,18 @@ task.spawn(function()
         task.wait(0.5)
     end
 
-    -- Wait until at least one booth replicates (or max 8s), then give JoinLoadDelaySec extra buffer
     for _ = 1, 16 do
         if next(getAllBoothStates()) ~= nil then break end
         task.wait(0.5)
     end
     task.wait(Config.JoinLoadDelaySec)
 
+    local boothCount = 0
+    for _ in pairs(getAllBoothStates()) do boothCount += 1 end
+
     print(string.format(
-        "[Sniper] Ready! Gems: %s | Piñatas: %s | Scanning for <= %s",
+        "[Sniper] Ready! Booths loaded: %d | Gems: %s | Piñatas: %s | Scanning for <= %s",
+        boothCount,
         formatNumber(diamonds or 0),
         formatNumber(pinatas or 0),
         formatNumber(Config.MaxPriceEach)
@@ -438,7 +494,6 @@ task.spawn(function()
         currentGems = currentGems or 0
         currentPinatas = currentPinatas or 0
 
-        -- Safeguard 1: Pause hopping if out of diamonds
         if Config.AutoStopWhenBroke and currentGems < Config.MaxPriceEach then
             if not brokeAlertSent then
                 warn(string.format("[Sniper] Out of Diamonds (%s < %s). Pausing server hops.", formatNumber(currentGems), formatNumber(Config.MaxPriceEach)))
@@ -456,7 +511,6 @@ task.spawn(function()
 
             local boughtSomething = scanAllBooths()
 
-            -- Layer 3: Stuck-teleport watchdog (if >HopTimeoutSec passed and still in same server)
             if isTeleporting and (os.clock() - teleportStartedAt >= Config.HopTimeoutSec) then
                 warn("[Sniper] Teleport timed out / hung silently — forcing retry...")
                 isTeleporting = false
@@ -468,7 +522,6 @@ task.spawn(function()
             end
         end
 
-        -- Anti-AFK
         if os.clock() - lastActivity > 90 then
             VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
             task.wait(0.1)
