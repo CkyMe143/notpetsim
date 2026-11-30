@@ -23,7 +23,7 @@ getgenv().Config = {
     AreaName = "99 | Rainbow Road",
     GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
 
-    TargetFlag = "Fortune Flag",
+    TargetFlag = "Exotic Treasure Flag",
 
     mainUser = "Ps99_dias", -- everything is mailed here: Huges, Titanics and gift bags
     autoClaimMail = true,
