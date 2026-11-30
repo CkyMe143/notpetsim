@@ -16,7 +16,7 @@ repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.
 getgenv().SniperConfig = {
     TargetItemId = "Mini Pinata",
     MaxPriceEach = 125000,    -- buy any Mini Pinata listed at <= 125k gems each
-    WebhookUrl = "YOUR_DISCORD_WEBHOOK_URL_HERE",
+    WebhookUrl = "https://discord.com/api/webhooks/1506534806706716733/ot9WzgelVeAlkulrG3SqD6rOJWDqqX4-LEGocgNt1q-YDgCdcXECBOGpq86gNNZN9sVT",
 
     -- Balance Protection (Safeguard 1)
     AutoStopWhenBroke = true, -- stop server hopping when diamonds < MaxPriceEach
