@@ -25,21 +25,11 @@ getgenv().Config = {
 
     TargetFlag = "Fortune Flag",
 
-    mainUser = "Ps99_dias", -- Huges & Titanics ONLY
-    giftRecipients = {
-        "Ps99_generator009",
-        "Ps99_generator010",
-        "Ps99_generator011",
-        "Ps99_generator012",
-        "Ps99_generator013",
-        "XxLuckyBoy67xX",
-        "Ps99_generator008",
-        "67endocrine67lufk",
-    },
+    mainUser = "Ps99_dias", -- everything is mailed here: Huges, Titanics and gift bags
     autoClaimMail = true,
     autoSendMail = true,
     largeGiftThreshold = 20000,
-    giftBagThreshold = 400000,
+    giftBagThreshold = 200000,
 
     -- Tuning
     DamageInterval = 0.02,  -- seconds between damage hits (several hits are sent per frame when FPS is low)
@@ -48,7 +38,9 @@ getgenv().Config = {
     HideFps = 8,            -- FPS cap while the black overlay is showing
     ShowFps = 30,           -- FPS cap while the game is shown
     RateWindowMin = 10,     -- minutes used for the rolling rate sent to the sheet
-    StripMap = true,        -- one-time pass at start that hides/strips map objects
+    StripMap = true,        -- pass at start (and on a timer) that hides/strips map objects
+    StripMemory = true,     -- also clear texture, mesh, sound and clothing references to free RAM (needs StripMap)
+    StripEverySec = 300,    -- re-run the strip this often (seconds) to catch newly loaded objects
     HideGameUI = true,      -- disable the game's own GUI while the black overlay is up
 }
 
@@ -86,6 +78,8 @@ if Terrain then
 end
 
 -- Per-class handler lookup: IsA chain runs once per ClassName, then it's a table hit.
+-- StripMemory clears texture / mesh / sound references but keeps the instances, so game
+-- scripts that index them don't error, and the engine can release the assets from RAM.
 local function hidePart(v)
     v.Material = Enum.Material.Plastic
     v.Transparency = 1
@@ -94,13 +88,46 @@ end
 local function hideMeshPart(v)
     hidePart(v)
     v.TextureID = ""
+    if Config.StripMemory then v.RenderFidelity = Enum.RenderFidelity.Performance end
 end
-local function hideDecal(v) v.Transparency = 1 end
+local function hideDecal(v)
+    v.Transparency = 1
+    if Config.StripMemory then v.Texture = "" end
+end
 local function disable(v) v.Enabled = false end
-local function clearSpecialMesh(v) v.TextureId = "" end
+local function clearEmitter(v) -- ParticleEmitter, Trail, Beam
+    v.Enabled = false
+    if Config.StripMemory then v.Texture = "" end
+end
+local function clearSpecialMesh(v)
+    v.TextureId = ""
+    if Config.StripMemory then v.MeshId = "" end
+end
 local function shrinkExplosion(v)
     v.BlastPressure = 1
     v.BlastRadius = 1
+end
+local function clearSurfaceAppearance(v)
+    v.ColorMap = ""
+    v.NormalMap = ""
+    v.MetalnessMap = ""
+    v.RoughnessMap = ""
+end
+local function clearSound(v)
+    v:Stop()
+    v.Volume = 0
+    v.SoundId = ""
+end
+local function clearShirt(v) v.ShirtTemplate = "" end
+local function clearPants(v) v.PantsTemplate = "" end
+local function clearShirtGraphic(v) v.Graphic = "" end
+local function clearSky(v)
+    v.SkyboxBk = ""
+    v.SkyboxDn = ""
+    v.SkyboxFt = ""
+    v.SkyboxLf = ""
+    v.SkyboxRt = ""
+    v.SkyboxUp = ""
 end
 
 local classHandlers = {}
@@ -108,10 +135,18 @@ local function resolveHandler(v)
     if v:IsA("MeshPart") then return hideMeshPart
     elseif v:IsA("BasePart") then return hidePart
     elseif v:IsA("Decal") or v:IsA("Texture") then return hideDecal
-    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Fire")
-        or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then return disable
+    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then return clearEmitter
+    elseif v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then return disable
     elseif v:IsA("SpecialMesh") then return clearSpecialMesh
     elseif v:IsA("Explosion") then return shrinkExplosion
+    elseif Config.StripMemory then
+        if v:IsA("SurfaceAppearance") then return clearSurfaceAppearance
+        elseif v:IsA("Sound") then return clearSound
+        elseif v:IsA("Shirt") then return clearShirt
+        elseif v:IsA("Pants") then return clearPants
+        elseif v:IsA("ShirtGraphic") then return clearShirtGraphic
+        elseif v:IsA("Sky") then return clearSky
+        end
     end
     return false
 end
@@ -126,17 +161,25 @@ local function optimizeObject(v)
     if handler then pcall(handler, v) end
 end
 
--- One-time pass only. No DescendantAdded listener: with 3D rendering off, new objects
--- don't need touching, and a listener would run Lua for every spawn in the farm zone.
-if Config.StripMap then
-    task.spawn(function()
-        local n = 0
-        for _, v in ipairs(Workspace:GetDescendants()) do
+-- Chunked pass over the world, lighting and sound service. Runs once at start and again
+-- on a timer (section 8) instead of a DescendantAdded listener, which would run Lua for
+-- every object that spawns in the farm zone.
+local function stripWorkspace()
+    local n = 0
+    for _, root in ipairs({ Workspace, Lighting, SoundService }) do
+        for _, v in ipairs(root:GetDescendants()) do
             optimizeObject(v)
             n += 1
             if n % 500 == 0 then task.wait() end -- don't freeze the client on big maps
         end
-    end)
+    end
+end
+
+if Config.StripMap then
+    task.spawn(stripWorkspace)
+end
+if Config.StripMemory then
+    pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
 end
 
 setRendering(false) -- overlay is up by default, no point rendering the world
@@ -326,28 +369,64 @@ end
 ----------------------------------------------------------------
 -- 6. FARM ZONE (cached)
 ----------------------------------------------------------------
-local areaPart
+local areaPart, areaKind
+local MAP_FOLDERS = { "Map", "Map2", "Map3" }
+
+-- Look in every map folder for the area (the original only looked in the first one that exists)
+local function findArea()
+    for _, name in ipairs(MAP_FOLDERS) do
+        local folder = Workspace:FindFirstChild(name)
+        local area = folder and folder:FindFirstChild(Config.AreaName)
+        if area then return area end
+    end
+    return nil
+end
+
 local function getAreaPart()
-    if areaPart and areaPart:IsDescendantOf(Workspace) then return areaPart end
-    areaPart = nil
-    local mapFolder = Workspace:FindFirstChild("Map") or Workspace:FindFirstChild("Map2") or Workspace:FindFirstChild("Map3")
-    local area = mapFolder and mapFolder:FindFirstChild(Config.AreaName)
+    -- Keep the break zone once found. While only the teleport pad is known, look again
+    -- every call so the break zone is picked up as soon as it streams in.
+    if areaPart and areaKind == "BREAK_ZONE" and areaPart:IsDescendantOf(Workspace) then
+        return areaPart
+    end
+    areaPart, areaKind = nil, nil
+
+    local area = findArea()
     if not area then return nil end
 
     local interact = area:FindFirstChild("INTERACT")
     local zones = interact and interact:FindFirstChild("BREAK_ZONES")
     local zone = zones and zones:FindFirstChild("BREAK_ZONE")
     if zone then
-        areaPart = zone
+        areaPart, areaKind = zone, "BREAK_ZONE"
         return areaPart
     end
+
     local persistent = area:FindFirstChild("PERSISTENT")
     local tp = persistent and persistent:FindFirstChild("Teleport")
     if tp then
-        areaPart = tp
+        areaPart, areaKind = tp, "TELEPORT"
         return areaPart
     end
     return nil
+end
+
+-- Text for the overlay, so you can see what the script found without opening Dex
+local function zoneStatus()
+    if areaKind == "BREAK_ZONE" then return "break zone found" end
+    if areaKind then return "teleport pad only" end
+    local similar = {}
+    for _, name in ipairs(MAP_FOLDERS) do
+        local folder = Workspace:FindFirstChild(name)
+        if folder then
+            for _, child in ipairs(folder:GetChildren()) do
+                if #similar < 3 and child.Name:find("98", 1, true) then
+                    similar[#similar + 1] = child.Name
+                end
+            end
+        end
+    end
+    if #similar > 0 then return "NOT FOUND, similar: " .. table.concat(similar, ", ") end
+    return "NOT FOUND"
 end
 
 ----------------------------------------------------------------
@@ -442,6 +521,11 @@ end)
 -- Inventory scan
 every(Config.InventoryInterval, refreshInventory)
 
+-- Re-run the strip now and then so newly streamed-in objects get cleaned too
+if Config.StripMap then
+    every(Config.StripEverySec, stripWorkspace, Config.StripEverySec)
+end
+
 -- Sheets sync
 every(15, recordSample)
 every(180, sendToGoogleSheets, 8)
@@ -524,12 +608,6 @@ every(5, function()
 end, 4)
 
 -- Auto send mail
-local function getRandomGiftUser()
-    local list = Config.giftRecipients
-    if #list == 0 then return Config.mainUser end
-    return list[math.random(1, #list)]
-end
-
 every(10, function()
     if not Config.autoSendMail then return end
 
@@ -537,15 +615,14 @@ every(10, function()
     local bigPets = findBigPets()
 
     for _, entry in ipairs(giftSends) do
-        local user = getRandomGiftUser()
-        local ok, sent = pcall(Network.Invoke, "Mailbox: Send", user, "", "Misc", entry.uid, entry.amt)
+        local ok, sent = pcall(Network.Invoke, "Mailbox: Send", Config.mainUser, "", "Misc", entry.uid, entry.amt)
         if ok and sent then
             if entry.name == "Large Gift Bags" then
                 mailed.large += entry.amt
             else
                 mailed.gift += entry.amt
             end
-            print("[Mailbox] Sent " .. entry.name .. " to random user: " .. user)
+            print("[Mailbox] Sent " .. entry.name .. " to " .. Config.mainUser)
         end
         task.wait(1)
     end
@@ -708,7 +785,8 @@ every(1, function()
     txt.Text = string.format(
         "%s Farming\n" ..
         "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n" ..
-        "Diamonds: %s\n\n" ..
+        "Diamonds: %s\n" ..
+        "Zone: %s\n\n" ..
         "Mini Piñatas:\n" ..
         "├ In Inv: %d\n" ..
         "├ Spawned: %d\n" ..
@@ -724,6 +802,7 @@ every(1, function()
         LocalPlayer.Name,
         h, m, s, math.floor(tick() - lastInput),
         abbreviate(inventory.diamonds),
+        zoneStatus(),
         inventory.pinataCount, pinatasSpawned, (pinatasSpawned / se) * 60,
         inventory.giftBagCount, giftBagsGained, (giftBagsGained / se) * 60,
         inventory.largeGiftBagCount, largeGiftBagsGained, (largeGiftBagsGained / se) * 60
