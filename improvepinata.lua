@@ -25,10 +25,11 @@ getgenv().Config = {
 
     TargetFlag = "Fortune Flag",
 
-    mainUser = "ps99_dias", -- Huges, Titanics & gems target
+    mainUser = "ps99_dias", -- Huges, Titanics, gems & gift bags target
     autoClaimMail = true,
     autoSendMail = true,
     minGemsToSend = 1000000000, -- minimum 1 billion gems to mail
+    minGiftBagsToSend = 200000, -- minimum 200k gift bags to mail
     autoOpenLargeBags = true,   -- open Large Gift Bags, 100 at a time
 
     -- Tuning
@@ -354,6 +355,23 @@ local function findGems()
     return list
 end
 
+-- Gift Bags live in Misc; only scanned when the mail job runs
+local function findGiftBags()
+    local list = {}
+    local ok, data = pcall(Save.Get)
+    local misc = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Misc
+    if type(misc) ~= "table" then return list end
+    for uid, item in pairs(misc) do
+        if type(item) == "table" and tostring(item.id):lower() == "gift bag" then
+            local amount = tonumber(item._am) or 1
+            if amount >= Config.minGiftBagsToSend then
+                list[#list + 1] = { uid = uid, amount = amount }
+            end
+        end
+    end
+    return list
+end
+
 ----------------------------------------------------------------
 -- 5. EVENT-DRIVEN PINATA TRACKING
 ----------------------------------------------------------------
@@ -627,7 +645,7 @@ every(0.5, function()
     end
 end, 6)
 
--- Auto send mail: Huges, Titanics and gems all go to mainUser
+-- Auto send mail: Huges, Titanics, gems, and Gift Bags (min 200k) all go to mainUser
 every(10, function()
     if not Config.autoSendMail then return end
 
@@ -657,6 +675,18 @@ every(10, function()
             print("[Mailbox] Sent " .. tostring(gem.amount) .. " Gems to " .. Config.mainUser)
             task.wait(2)
         end
+    end
+
+    for _, bag in ipairs(findGiftBags()) do
+        local success = false
+        pcall(function()
+            success = Network.Invoke("Mailbox: Send", Config.mainUser, "Auto-Mailed Gift Bags", "Misc", bag.uid, bag.amount)
+        end)
+        if success then
+            mailed.gift += bag.amount
+            print("[Mailbox] Sent " .. tostring(bag.amount) .. " Gift Bags to " .. Config.mainUser)
+        end
+        task.wait(2)
     end
 end, 12)
 
