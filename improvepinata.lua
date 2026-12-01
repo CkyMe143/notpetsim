@@ -77,9 +77,6 @@ if Terrain then
     Terrain.WaterTransparency = 1
 end
 
--- Per-class handler lookup: IsA chain runs once per ClassName, then it's a table hit.
--- StripMemory clears texture / mesh / sound references but keeps the instances, so game
--- scripts that index them don't error, and the engine can release the assets from RAM.
 local function hidePart(v)
     v.Material = Enum.Material.Plastic
     v.Transparency = 1
@@ -95,7 +92,7 @@ local function hideDecal(v)
     if Config.StripMemory then v.Texture = "" end
 end
 local function disable(v) v.Enabled = false end
-local function clearEmitter(v) -- ParticleEmitter, Trail, Beam
+local function clearEmitter(v)
     v.Enabled = false
     if Config.StripMemory then v.Texture = "" end
 end
@@ -161,16 +158,13 @@ local function optimizeObject(v)
     if handler then pcall(handler, v) end
 end
 
--- Chunked pass over the world, lighting and sound service. Runs once at start and again
--- on a timer (section 8) instead of a DescendantAdded listener, which would run Lua for
--- every object that spawns in the farm zone.
 local function stripWorkspace()
     local n = 0
     for _, root in ipairs({ Workspace, Lighting, SoundService }) do
         for _, v in ipairs(root:GetDescendants()) do
             optimizeObject(v)
             n += 1
-            if n % 500 == 0 then task.wait() end -- don't freeze the client on big maps
+            if n % 500 == 0 then task.wait() end
         end
     end
 end
@@ -182,7 +176,7 @@ if Config.StripMemory then
     pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
 end
 
-setRendering(false) -- overlay is up by default, no point rendering the world
+setRendering(false)
 if setfpscap then setfpscap(Config.HideFps) end
 print("[Optimization] Low Map + Low CPU loaded")
 
@@ -235,13 +229,13 @@ local inventory = {
     largeGiftBagCount = 0,
     pinataUid = nil,
     flagUid = nil,
-    openableLarge = 0, -- Large Gift Bag count (id exactly "Large Gift Bag")
+    openableLarge = 0,
 }
 
 local hasBaseline = false
 local lastGift, lastLarge = 0, 0
-local mailed = { gift = 0, large = 0 } -- bags this script mailed away (added back into the rate)
-local cachedSaveData = nil -- raw save table for the fruit loop
+local mailed = { gift = 0, large = 0 }
+local cachedSaveData = nil
 
 UIS.InputBegan:Connect(function(_, gp) if not gp then lastInput = tick() end end)
 
@@ -288,7 +282,6 @@ local function refreshInventory()
         end
     end
 
-    -- Diamonds live in Currency (fall back to id "Currency" only if no "Diamonds" entry exists)
     local diamonds, fallback = 0, 0
     if type(inv.Currency) == "table" then
         for _, item in pairs(inv.Currency) do
@@ -303,7 +296,6 @@ local function refreshInventory()
     end
     if diamonds == 0 then diamonds = fallback end
 
-    -- Gained = sum of increases, so mailing bags out doesn't freeze the counter.
     if hasBaseline then
         if gift > lastGift then giftBagsGained += gift - lastGift end
         if large > lastLarge then largeGiftBagsGained += large - lastLarge end
@@ -320,7 +312,6 @@ local function refreshInventory()
     inventory.openableLarge = openable
 end
 
--- Pets are the biggest table in the save, so scan them only when the mail job needs them
 local function findBigPets()
     local list = {}
     local ok, data = pcall(Save.Get)
@@ -337,7 +328,6 @@ local function findBigPets()
     return list
 end
 
--- Gems live in Currency; only scanned when the mail job runs
 local function findGems()
     local list = {}
     local ok, data = pcall(Save.Get)
@@ -364,7 +354,6 @@ local function trackBreakable(v)
     if v:GetAttribute("BreakableID") == "Pinata" then
         activePinatas[v] = true
     else
-        -- attribute may be set after parenting
         local conn
         conn = v:GetAttributeChangedSignal("BreakableID"):Connect(function()
             if v:GetAttribute("BreakableID") == "Pinata" then
@@ -387,7 +376,6 @@ end
 local areaPart, areaKind
 local MAP_FOLDERS = { "Map", "Map2", "Map3" }
 
--- Look in every map folder for the area (the original only looked in the first one that exists)
 local function findArea()
     for _, name in ipairs(MAP_FOLDERS) do
         local folder = Workspace:FindFirstChild(name)
@@ -398,8 +386,6 @@ local function findArea()
 end
 
 local function getAreaPart()
-    -- Keep the break zone once found. While only the teleport pad is known, look again
-    -- every call so the break zone is picked up as soon as it streams in.
     if areaPart and areaKind == "BREAK_ZONE" and areaPart:IsDescendantOf(Workspace) then
         return areaPart
     end
@@ -425,7 +411,6 @@ local function getAreaPart()
     return nil
 end
 
--- Text for the overlay, so you can see what the script found without opening Dex
 local function zoneStatus()
     if areaKind == "BREAK_ZONE" then return "break zone found" end
     if areaKind then return "teleport pad only" end
@@ -449,9 +434,6 @@ end
 ----------------------------------------------------------------
 local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
 
--- Rolling NET rate over RateWindowMin minutes, from the bag counts in the inventory.
--- It goes negative when bags leave faster than they arrive (e.g. being opened).
--- Bags this script mails away are added back, so mailing doesn't count as a drop.
 local samples = {}
 
 local function bagTotals()
@@ -459,12 +441,11 @@ local function bagTotals()
 end
 
 local function recordSample()
-    if not hasBaseline then return end -- wait for the first inventory scan
+    if not hasBaseline then return end
     local gift, large = bagTotals()
     local now = os.clock()
     samples[#samples + 1] = { t = now, gift = gift, large = large }
     local windowStart = now - Config.RateWindowMin * 60
-    -- drop old samples but keep the newest one at or before the window start
     while samples[2] and samples[2].t <= windowStart do
         table.remove(samples, 1)
     end
@@ -479,17 +460,19 @@ local function windowRates()
            (large - first.large) / span * 60
 end
 
--- Item counts for the Inventory tab. Scanned only when the sheet upload runs (every 3 min).
--- Names are matched with spaces and symbols removed, so "Crystal Key (Lower Half)" and
--- "Crystal Key: Lower Half" both match.
 local FRUIT_SET = { Rainbow = true, Apple = true, Banana = true, Orange = true, Pineapple = true, Watermelon = true }
 local ITEM_FIELDS = {
-    luckyblock = "LuckyBlock",
+    miniluckyblock = "LuckyBlock",
     tntcrate = "TntCrate",
-    exotictreasureflag = "ExoticTreasureFlag",
+    charmstone = "CharmStone",
     crystalkeylowerhalf = "CrystalKeyLower",
     crystalkeyupperhalf = "CrystalKeyUpper",
     spinnywheelticket = "SpinnyWheelTicket",
+    enchantbundle = "EnchantBundle",
+    flagbundle = "FlagBundle",
+    fruitbundle = "FruitBundle",
+    potionbundle = "PotionBundle",
+    toybundle = "ToyBundle",
 }
 
 local function collectItems()
@@ -499,14 +482,14 @@ local function collectItems()
 
     local out = {
         Rainbow = 0, Apple = 0, Banana = 0, Orange = 0, Pineapple = 0, Watermelon = 0,
-        LuckyBlock = 0, TntCrate = 0, ExoticTreasureFlag = 0,
+        LuckyBlock = 0, TntCrate = 0, CharmStone = 0,
         CrystalKeyLower = 0, CrystalKeyUpper = 0, SpinnyWheelTicket = 0,
-        BundleTotal = 0, BundleDetails = "",
+        EnchantBundle = 0, FlagBundle = 0, FruitBundle = 0, PotionBundle = 0, ToyBundle = 0,
+        BundleTotal = 0,
     }
-    local bundles = {}
 
     for catName, cat in pairs(inv) do
-        if catName ~= "Pet" and type(cat) == "table" then -- pets are not tracked, skip the big table
+        if catName ~= "Pet" and type(cat) == "table" then
             for _, item in pairs(cat) do
                 if type(item) == "table" and item.id then
                     local amt = tonumber(item._am) or 1
@@ -517,10 +500,9 @@ local function collectItems()
                         local field = ITEM_FIELDS[key]
                         if field then
                             out[field] += amt
-                        elseif key:find("bundle", 1, true) then
-                            out.BundleTotal += amt
-                            local name = tostring(item.id)
-                            bundles[name] = (bundles[name] or 0) + amt
+                            if field:find("Bundle", 1, true) then
+                                out.BundleTotal += amt
+                            end
                         end
                     end
                 end
@@ -528,12 +510,6 @@ local function collectItems()
         end
     end
 
-    local names = {}
-    for name in pairs(bundles) do names[#names + 1] = name end
-    table.sort(names)
-    local parts = {}
-    for _, name in ipairs(names) do parts[#parts + 1] = name .. " x" .. bundles[name] end
-    out.BundleDetails = table.concat(parts, ", ")
     return out
 end
 
@@ -554,16 +530,16 @@ local function sendToGoogleSheets()
             largeBags = inventory.largeGiftBagCount,
             giftBags = inventory.giftBagCount,
             diamonds = inventory.diamonds,
-            items = collectItems(), -- for the Inventory tab
-            largeRate = round1(largeRate), -- per minute, last RateWindowMin minutes
-            giftRate = round1(giftRate),   -- per minute, last RateWindowMin minutes
-            uptime = math.floor(elapsed / 60),       -- minutes since script start
+            items = collectItems(),
+            largeRate = round1(largeRate),
+            giftRate = round1(giftRate),
+            uptime = math.floor(elapsed / 60),
         }),
     })
 end
 
 ----------------------------------------------------------------
--- 8. SLOW-JOB SCHEDULER (one loop instead of ~12)
+-- 8. SLOW-JOB SCHEDULER
 ----------------------------------------------------------------
 local jobs = {}
 local function every(interval, fn, firstDelay)
@@ -592,19 +568,15 @@ task.spawn(function()
     end
 end)
 
--- Inventory scan
 every(Config.InventoryInterval, refreshInventory)
 
--- Re-run the strip now and then so newly streamed-in objects get cleaned too
 if Config.StripMap then
     every(Config.StripEverySec, stripWorkspace, Config.StripEverySec)
 end
 
--- Sheets sync
 every(15, recordSample)
 every(180, sendToGoogleSheets, 8)
 
--- Keep player in farm zone
 every(1, function()
     local hrp = getHRP()
     local part = getAreaPart()
@@ -613,7 +585,6 @@ every(1, function()
     end
 end)
 
--- Free gifts 1..12
 every(30, function()
     local remote = ReplicatedStorage.Network["Redeem Free Gift"]
     for i = 1, 12 do
@@ -622,10 +593,8 @@ every(30, function()
     end
 end, 5)
 
--- Raw save-data cache, refreshed every second (the fruit loop below reads this, same as your original)
 every(1, function() cachedSaveData = Save.Get() end)
 
--- Rainbow fruit & pineapple (your original loop, unchanged)
 task.spawn(function()
     while task.wait(2) do
         pcall(function()
@@ -633,7 +602,6 @@ task.spawn(function()
                 for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
                     if type(itemData) == "table" and itemData.id then
                         local fruitName = itemData.id
-                        
                         if fruitName == "Pineapple" or fruitName == "Rainbow" then
                             local amount = tonumber(itemData._am) or 1
                             local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
@@ -649,7 +617,6 @@ task.spawn(function()
     end
 end)
 
--- Auto place flag
 local function isFlagInMyArea()
     local flags = things and things:FindFirstChild("Flags")
     local hrp = getHRP()
@@ -674,21 +641,18 @@ every(5, function()
     end
 end, 6)
 
--- Auto claim mail
 every(5, function()
     if Config.autoClaimMail then
         Network.Invoke("Mailbox: Claim All")
     end
 end, 4)
 
--- Auto open Large Gift Bags (100 at a time), only while the inventory shows some
 every(0.5, function()
     if Config.autoOpenLargeBags and inventory.openableLarge > 0 then
         ReplicatedStorage.Network.GiftBag_Open:InvokeServer("Large Gift Bag", 100)
     end
 end, 6)
 
--- Auto send mail: Huges, Titanics and gems all go to mainUser
 every(10, function()
     if not Config.autoSendMail then return end
 
@@ -721,7 +685,6 @@ every(10, function()
     end
 end, 12)
 
--- Anti-AFK
 every(120, function()
     VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
     task.wait(0.1)
@@ -811,7 +774,6 @@ local function setGameUiVisible(visible)
     end
 end
 
--- GUIs the game adds while the overlay is up get disabled too
 LocalPlayer:WaitForChild("PlayerGui").ChildAdded:Connect(function(gui)
     if overlayShown and Config.HideGameUI and gui:IsA("ScreenGui") and gui ~= sf and gui ~= miniGui then
         task.defer(function()
@@ -841,7 +803,7 @@ miniBtn.MouseButton1Click:Connect(function()
     if setfpscap then setfpscap(Config.HideFps) end
 end)
 
-setGameUiVisible(false) -- overlay starts visible
+setGameUiVisible(false)
 
 local function abbreviate(n)
     local units = { {1e15, "Qa"}, {1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"} }
@@ -851,7 +813,6 @@ local function abbreviate(n)
     return string.format("%d", math.floor(n))
 end
 
--- Stats text only updates while the overlay is visible
 every(1, function()
     if not (bg.Visible and sf.Parent) then return end
 
@@ -908,17 +869,16 @@ pcall(function()
 end)
 
 ----------------------------------------------------------------
--- 11. FARM LOOP: damage + spawn (only fast loop in the script)
+-- 11. FARM LOOP: damage + spawn
 ----------------------------------------------------------------
 local lastSpawn = 0
 local lastDamage = os.clock()
 task.spawn(function()
     while true do
-        task.wait() -- one frame; hits are batched below so a low FPS cap doesn't limit the hit rate
+        task.wait()
 
         local hrp = getHRP()
         if hrp then
-            -- How many DamageInterval steps passed since the last frame = hits to send now
             local now = os.clock()
             local hits = math.floor((now - lastDamage) / Config.DamageInterval)
             if hits > Config.MaxHitsPerFrame then
