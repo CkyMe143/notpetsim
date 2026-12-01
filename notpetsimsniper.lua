@@ -21,8 +21,8 @@ getgenv().SniperConfig = {
     -- Balance Protection
     AutoStopWhenBroke = true,
 
-    -- Timing & Server Hopping
-    AutoServerHop = true,
+    -- Timing & Server Hopping (Set AutoServerHop = true once alt test buys!)
+    AutoServerHop = false,
     JoinLoadDelaySec = 6,
     ScanTimeSec = 8,
     HopRetrySec = 3,
@@ -48,30 +48,16 @@ if game.PlaceId ~= PLAZA_PLACE_ID and game.PlaceId ~= 15588442388 then
     return
 end
 
-repeat task.wait(1) until LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+repeat task.wait(0.5) until LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 
 ----------------------------------------------------------------
--- 1. CORE MODULES & REMOTES
+-- 1. DIRECT REMOTES (Delta-Safe: No ModuleScript require)
 ----------------------------------------------------------------
-local Library = ReplicatedStorage:WaitForChild("Library", 20)
-local Client = Library and Library:WaitForChild("Client", 20)
 local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 20)
-if not Client or not NetworkFolder then return end
+local RequestPurchaseRemote = NetworkFolder and NetworkFolder:WaitForChild("Booths_RequestPurchase", 20)
+if not RequestPurchaseRemote then return end
 
-local RequestPurchaseRemote = NetworkFolder:WaitForChild("Booths_RequestPurchase", 20)
-
-local Network, Save, BoothCmds
-for _ = 1, 15 do
-    pcall(function()
-        Network = require(Client:WaitForChild("Network", 5))
-        Save = require(Client:WaitForChild("Save", 5))
-        BoothCmds = require(Client:WaitForChild("BoothCmds", 5))
-    end)
-    if Network and Save and BoothCmds then break end
-    task.wait(1)
-end
-
-if not (Network and Save and BoothCmds and RequestPurchaseRemote) then return end
+local BoothsBroadcastRemote = NetworkFolder:FindFirstChild("Booths_Broadcast")
 
 ----------------------------------------------------------------
 -- 2. INVENTORY & DISCORD WEBHOOK
@@ -88,49 +74,84 @@ local function formatNumber(n)
     return formatted
 end
 
-local function getDiamondsAndPinatas()
-    local ok, data = pcall(Save.Get)
-    if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then
-        return nil, nil
+-- Find PS99's live Save/Inventory table via getgc(true)
+local cachedSaveTable = nil
+local function findSaveTable()
+    if cachedSaveTable and type(cachedSaveTable.Inventory) == "table" then
+        return cachedSaveTable
     end
-    local inv = data.Inventory
-
-    local diamonds, fallback = 0, 0
-    if type(inv.Currency) == "table" then
-        for _, item in pairs(inv.Currency) do
-            if type(item) == "table" then
-                if item.id == "Diamonds" then
-                    diamonds += tonumber(item._am) or 0
-                elseif item.id == "Currency" then
-                    fallback += tonumber(item._am) or 0
+    if type(getgc) == "function" then
+        for _, obj in ipairs(getgc(true)) do
+            if type(obj) == "table" and type(rawget(obj, "Inventory")) == "table" then
+                local inv = rawget(obj, "Inventory")
+                if type(rawget(inv, "Currency")) == "table" or type(rawget(inv, "Misc")) == "table" then
+                    cachedSaveTable = obj
+                    return obj
                 end
             end
         end
     end
-    if diamonds == 0 then diamonds = fallback end
+    return nil
+end
 
-    local pinatas = 0
-    if type(inv.Misc) == "table" then
-        for _, item in pairs(inv.Misc) do
-            if type(item) == "table" and item.id == Config.TargetItemId then
-                pinatas += tonumber(item._am) or 1
+local function getDiamondsAndPinatas()
+    local data = findSaveTable()
+    if type(data) == "table" and type(data.Inventory) == "table" then
+        local inv = data.Inventory
+        local diamonds, fallback = 0, 0
+        if type(inv.Currency) == "table" then
+            for _, item in pairs(inv.Currency) do
+                if type(item) == "table" then
+                    if item.id == "Diamonds" then
+                        diamonds += tonumber(item._am) or 0
+                    elseif item.id == "Currency" then
+                        fallback += tonumber(item._am) or 0
+                    end
+                end
             end
         end
+        if diamonds == 0 then diamonds = fallback end
+
+        local pinatas = 0
+        if type(inv.Misc) == "table" then
+            for _, item in pairs(inv.Misc) do
+                if type(item) == "table" and item.id == Config.TargetItemId then
+                    pinatas += tonumber(item._am) or 1
+                end
+            end
+        end
+        return diamonds, pinatas
     end
 
-    return diamonds, pinatas
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    local diaStat = ls and (ls:FindFirstChild("Diamonds") or ls:FindFirstChild("💎 Diamonds"))
+    if diaStat then
+        return tonumber(diaStat.Value) or 0, 0
+    end
+
+    return 999999999, 0
 end
 
 local function postWebhookPayload(payload)
     local url = Config.WebhookUrl
-    if not httpRequest or not url or url == "" or url:find("YOUR_") then return end
+    if not url or url == "" or url:find("YOUR_") then return end
     task.spawn(function()
-        pcall(httpRequest, {
-            Url = url,
-            Method = "POST",
-            Headers = { ["Content-Type"] = "application/json" },
-            Body = HttpService:JSONEncode(payload),
-        })
+        local body = HttpService:JSONEncode(payload)
+        local sent = false
+        if httpRequest then
+            local ok = pcall(httpRequest, {
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = body,
+            })
+            sent = ok
+        end
+        if not sent then
+            pcall(function()
+                game:HttpPost(url, body, Enum.HttpContentType.ApplicationJson)
+            end)
+        end
     end)
 end
 
@@ -172,53 +193,32 @@ local function sendOutOfGemsWebhook(remainingGems, totalPinatas)
     })
 end
 
-local debugAlertSent = false
-local function sendDebugWebhook(msg)
-    if debugAlertSent then return end
-    debugAlertSent = true
-    postWebhookPayload({
-        username = "PS99 Piñata Sniper",
-        embeds = {{
-            title = "🔍 Sniper Diagnostic",
-            description = msg,
-            color = 16776960,
-            footer = { text = "Server ID: " .. game.JobId },
-            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-        }}
-    })
-end
-
 ----------------------------------------------------------------
--- 3. BOOTH SCANNING & SNIPING ENGINE
+-- 3. GETGC(TRUE) BOOTH SCANNER + BROADCAST CACHE
 ----------------------------------------------------------------
+local cachedBroadcastBooths = {}
 local attemptedListings = {}
 local isBuying = false
 local lastActivity = os.clock()
 
-local function getAllBoothStates()
-    for _, fnName in ipairs({ "getState", "GetState", "getAll", "GetAll", "getBooths", "GetBooths" }) do
-        if type(BoothCmds[fnName]) == "function" then
-            local ok, state = pcall(BoothCmds[fnName])
-            if ok and type(state) == "table" and next(state) ~= nil then
-                return state
-            end
-        end
-    end
-    return {}
-end
-
 local function extractItemInfo(listing)
-    local itemObj = listing.Item or listing.item
-    if type(itemObj) ~= "table" then return nil, 1 end
+    local itemObj = rawget(listing, "Item") or rawget(listing, "item") or rawget(listing, "Data") or rawget(listing, "data")
+    if type(itemObj) ~= "table" then
+        if type(rawget(listing, "id")) == "string" then
+            return rawget(listing, "id"), tonumber(rawget(listing, "_am")) or 1
+        end
+        return nil, 1
+    end
 
     local id, amount
-    if type(itemObj._data) == "table" then
-        id = itemObj._data.id
-        amount = itemObj._data._am
+    local dataTbl = rawget(itemObj, "_data")
+    if type(dataTbl) == "table" then
+        id = rawget(dataTbl, "id")
+        amount = rawget(dataTbl, "_am")
     end
-    if not id and itemObj.id then
-        id = itemObj.id
-        amount = itemObj._am
+    if not id then
+        id = rawget(itemObj, "id")
+        amount = rawget(itemObj, "_am")
     end
     if not id and type(itemObj.GetId) == "function" then
         pcall(function() id = itemObj:GetId() end)
@@ -231,11 +231,36 @@ local function extractItemInfo(listing)
 end
 
 local function extractPrice(listing)
-    return tonumber(listing.DiamondCost or listing.diamondCost or listing.Cost or listing.cost or listing.Price or listing.price)
+    return tonumber(
+        rawget(listing, "DiamondCost")
+        or rawget(listing, "diamondCost")
+        or rawget(listing, "Cost")
+        or rawget(listing, "cost")
+        or rawget(listing, "Price")
+        or rawget(listing, "price")
+    )
+end
+
+local function resolveOwnerUserId(ownerKey, boothData)
+    if type(boothData) == "table" then
+        local candidate = rawget(boothData, "Owner")
+            or rawget(boothData, "owner")
+            or rawget(boothData, "Player")
+            or rawget(boothData, "player")
+            or rawget(boothData, "UserId")
+            or rawget(boothData, "userId")
+        if typeof(candidate) == "Instance" and candidate:IsA("Player") then
+            return candidate.UserId
+        end
+        local num = tonumber(candidate)
+        if num and num > 0 then return num end
+    end
+    return tonumber(ownerKey) or ownerKey
 end
 
 local function tryPurchaseListing(ownerUserId, listingUid, listing)
-    if attemptedListings[listingUid] then return false end
+    local uidStr = tostring(listingUid)
+    if attemptedListings[uidStr] then return false end
 
     local itemId, availableQty = extractItemInfo(listing)
     if itemId ~= Config.TargetItemId then
@@ -244,10 +269,6 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
 
     local priceEach = extractPrice(listing)
     if not priceEach or priceEach <= 0 or priceEach > Config.MaxPriceEach then
-        sendDebugWebhook(string.format(
-            "Saw `Mini Pinata` in booth (Owner: `%s`, UID: `%s`) but price parsed as `%s` (Max: `%s`)",
-            tostring(ownerUserId), tostring(listingUid), tostring(priceEach), tostring(Config.MaxPriceEach)
-        ))
         return false
     end
 
@@ -258,10 +279,10 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
     end
 
     local buyQty = math.min(availableQty, maxAffordable)
-    attemptedListings[listingUid] = true
+    attemptedListings[uidStr] = true
     lastActivity = os.clock()
 
-    local listedAt = tonumber(listing.Timestamp or listing.timestamp) or 0
+    local listedAt = tonumber(rawget(listing, "Timestamp") or rawget(listing, "timestamp")) or 0
     if listedAt > 0 then
         local elapsedSinceList = Workspace:GetServerTimeNow() - listedAt
         if elapsedSinceList < 3.05 then
@@ -269,8 +290,8 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
         end
     end
 
-    local ok, success, err = pcall(function()
-        return RequestPurchaseRemote:InvokeServer(ownerUserId, { [tostring(listingUid)] = buyQty })
+    local ok, success = pcall(function()
+        return RequestPurchaseRemote:InvokeServer(tonumber(ownerUserId) or ownerUserId, { [uidStr] = buyQty })
     end)
 
     if ok and success then
@@ -281,13 +302,33 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
         totalPinatas = totalPinatas or 0
         sendSnipeWebhook(buyQty, priceEach, totalCost, remainingGems, totalPinatas)
         return true
-    else
-        sendDebugWebhook(string.format(
-            "Tried buying `%dx %s` @ `%s` (Owner: `%s`, UID: `%s`) -> `ok=%s, success=%s, err=%s`",
-            buyQty, tostring(itemId), formatNumber(priceEach), tostring(ownerUserId), tostring(listingUid), tostring(ok), tostring(success), tostring(err)
-        ))
-        return false
     end
+
+    return false
+end
+
+-- Pull all live booth tables from memory via getgc(true) + broadcast cache
+local function collectAllBoothsFromGC()
+    local foundBooths = {}
+
+    for k, v in pairs(cachedBroadcastBooths) do
+        foundBooths[k] = v
+    end
+
+    if type(getgc) == "function" then
+        for _, obj in ipairs(getgc(true)) do
+            if type(obj) == "table" then
+                local listings = rawget(obj, "Listings") or rawget(obj, "listings")
+                local owner = rawget(obj, "Owner") or rawget(obj, "owner") or rawget(obj, "Player") or rawget(obj, "UserId")
+                if type(listings) == "table" and owner ~= nil then
+                    local key = tostring(owner)
+                    foundBooths[key] = obj
+                end
+            end
+        end
+    end
+
+    return foundBooths
 end
 
 local function scanAllBooths()
@@ -295,12 +336,12 @@ local function scanAllBooths()
     isBuying = true
     local foundAny = false
 
-    local booths = getAllBoothStates()
+    local booths = collectAllBoothsFromGC()
     for ownerKey, boothData in pairs(booths) do
         if type(boothData) == "table" then
-            local listings = boothData.Listings or boothData.listings
+            local listings = rawget(boothData, "Listings") or rawget(boothData, "listings")
             if type(listings) == "table" then
-                local ownerUserId = tonumber(boothData.Owner or boothData.owner) or tonumber(ownerKey) or ownerKey
+                local ownerUserId = resolveOwnerUserId(ownerKey, boothData)
                 if ownerUserId ~= LocalPlayer.UserId then
                     for listingUid, listing in pairs(listings) do
                         if type(listing) == "table" then
@@ -319,11 +360,20 @@ local function scanAllBooths()
     return foundAny
 end
 
-pcall(function()
-    Network.Fired("Booths_Broadcast"):Connect(function()
+if BoothsBroadcastRemote and BoothsBroadcastRemote:IsA("RemoteEvent") then
+    BoothsBroadcastRemote.OnClientEvent:Connect(function(payload)
+        if type(payload) == "table" then
+            for k, v in pairs(payload) do
+                if v == nil or v == false then
+                    cachedBroadcastBooths[k] = nil
+                elseif type(v) == "table" then
+                    cachedBroadcastBooths[k] = v
+                end
+            end
+        end
         task.defer(scanAllBooths)
     end)
-end)
+end
 
 ----------------------------------------------------------------
 -- 4. SERVER HOPPER
@@ -443,47 +493,7 @@ end)
 -- 5. MAIN LOOP
 ----------------------------------------------------------------
 task.spawn(function()
-    local diamonds, pinatas = nil, nil
-    for _ = 1, 25 do
-        diamonds, pinatas = getDiamondsAndPinatas()
-        if diamonds ~= nil then break end
-        task.wait(0.5)
-    end
-
-    for _ = 1, 16 do
-        if next(getAllBoothStates()) ~= nil then break end
-        task.wait(0.5)
-    end
     task.wait(Config.JoinLoadDelaySec)
-
-    -- Dump exact booth/listing keys to Discord if scan finds nothing
-    local booths = getAllBoothStates()
-    local boothCount, listingCount = 0, 0
-    local sampleBoothKeys, sampleListingKeys, sampleItemIds = {}, {}, {}
-
-    for k, v in pairs(booths) do
-        boothCount += 1
-        if type(v) == "table" then
-            if #sampleBoothKeys == 0 then
-                for subK in pairs(v) do sampleBoothKeys[#sampleBoothKeys + 1] = tostring(subK) end
-            end
-            local l = v.Listings or v.listings
-            if type(l) == "table" then
-                for _, itemListing in pairs(l) do
-                    listingCount += 1
-                    if type(itemListing) == "table" then
-                        if #sampleListingKeys == 0 then
-                            for lK in pairs(itemListing) do sampleListingKeys[#sampleListingKeys + 1] = tostring(lK) end
-                        end
-                        local id = extractItemInfo(itemListing)
-                        if id and #sampleItemIds < 5 then
-                            sampleItemIds[#sampleItemIds + 1] = tostring(id)
-                        end
-                    end
-                end
-            end
-        end
-    end
 
     lastActivity = os.clock()
     local brokeAlertSent = false
@@ -508,22 +518,6 @@ task.spawn(function()
 
             local boughtSomething = scanAllBooths()
 
-            if not boughtSomething and not debugAlertSent then
-                local cmdKeys = {}
-                for k, v in pairs(BoothCmds) do
-                    cmdKeys[#cmdKeys + 1] = tostring(k) .. "(" .. type(v) .. ")"
-                end
-                sendDebugWebhook(string.format(
-                    "Booths: **%d** | Listings: **%d**\nBooth keys: `%s`\nListing keys: `%s`\nSample IDs: `%s`\nBoothCmds: `%s`",
-                    boothCount,
-                    listingCount,
-                    table.concat(sampleBoothKeys, ", "),
-                    table.concat(sampleListingKeys, ", "),
-                    table.concat(sampleItemIds, ", "),
-                    table.concat(cmdKeys, ", ")
-                ))
-            end
-
             if isTeleporting and (os.clock() - teleportStartedAt >= Config.HopTimeoutSec) then
                 isTeleporting = false
                 serverHop()
@@ -540,6 +534,6 @@ task.spawn(function()
             VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
         end
 
-        task.wait(0.5)
+        task.wait(0.75)
     end
 end)
