@@ -25,11 +25,10 @@ getgenv().Config = {
 
     TargetFlag = "Fortune Flag",
 
-    mainUser = "ps99_dias", -- Huges, Titanics, gems & gift bags target
+    mainUser = "ps99_dias", -- Huges, Titanics & gems target
     autoClaimMail = true,
     autoSendMail = true,
     minGemsToSend = 1000000000, -- minimum 1 billion gems to mail
-    minGiftBagsToSend = 200000, -- minimum 200k gift bags to mail
     autoOpenLargeBags = true,   -- open Large Gift Bags, 100 at a time
 
     -- Tuning
@@ -355,23 +354,6 @@ local function findGems()
     return list
 end
 
--- Gift Bags live in Misc; only scanned when the mail job runs
-local function findGiftBags()
-    local list = {}
-    local ok, data = pcall(Save.Get)
-    local misc = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Misc
-    if type(misc) ~= "table" then return list end
-    for uid, item in pairs(misc) do
-        if type(item) == "table" and tostring(item.id):lower() == "gift bag" then
-            local amount = tonumber(item._am) or 1
-            if amount >= Config.minGiftBagsToSend then
-                list[#list + 1] = { uid = uid, amount = amount }
-            end
-        end
-    end
-    return list
-end
-
 ----------------------------------------------------------------
 -- 5. EVENT-DRIVEN PINATA TRACKING
 ----------------------------------------------------------------
@@ -497,6 +479,64 @@ local function windowRates()
            (large - first.large) / span * 60
 end
 
+-- Item counts for the Inventory tab. Scanned only when the sheet upload runs (every 3 min).
+-- Names are matched with spaces and symbols removed, so "Crystal Key (Lower Half)" and
+-- "Crystal Key: Lower Half" both match.
+local FRUIT_SET = { Rainbow = true, Apple = true, Banana = true, Orange = true, Pineapple = true, Watermelon = true }
+local ITEM_FIELDS = {
+    luckyblock = "LuckyBlock",
+    tntcrate = "TntCrate",
+    exotictreasureflag = "ExoticTreasureFlag",
+    crystalkeylowerhalf = "CrystalKeyLower",
+    crystalkeyupperhalf = "CrystalKeyUpper",
+    spinnywheelticket = "SpinnyWheelTicket",
+}
+
+local function collectItems()
+    local ok, data = pcall(Save.Get)
+    local inv = ok and type(data) == "table" and data.Inventory
+    if type(inv) ~= "table" then return nil end
+
+    local out = {
+        Rainbow = 0, Apple = 0, Banana = 0, Orange = 0, Pineapple = 0, Watermelon = 0,
+        LuckyBlock = 0, TntCrate = 0, ExoticTreasureFlag = 0,
+        CrystalKeyLower = 0, CrystalKeyUpper = 0, SpinnyWheelTicket = 0,
+        BundleTotal = 0, BundleDetails = "",
+    }
+    local bundles = {}
+
+    for catName, cat in pairs(inv) do
+        if catName ~= "Pet" and type(cat) == "table" then -- pets are not tracked, skip the big table
+            for _, item in pairs(cat) do
+                if type(item) == "table" and item.id then
+                    local amt = tonumber(item._am) or 1
+                    if catName == "Fruit" and FRUIT_SET[item.id] then
+                        out[item.id] += amt
+                    else
+                        local key = tostring(item.id):lower():gsub("[^%w]", "")
+                        local field = ITEM_FIELDS[key]
+                        if field then
+                            out[field] += amt
+                        elseif key:find("bundle", 1, true) then
+                            out.BundleTotal += amt
+                            local name = tostring(item.id)
+                            bundles[name] = (bundles[name] or 0) + amt
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local names = {}
+    for name in pairs(bundles) do names[#names + 1] = name end
+    table.sort(names)
+    local parts = {}
+    for _, name in ipairs(names) do parts[#parts + 1] = name .. " x" .. bundles[name] end
+    out.BundleDetails = table.concat(parts, ", ")
+    return out
+end
+
 local function sendToGoogleSheets()
     local url = Config.GoogleSheetUrl
     if not httpRequest or not url or url == "" or url:find("YOUR_") then return end
@@ -514,6 +554,7 @@ local function sendToGoogleSheets()
             largeBags = inventory.largeGiftBagCount,
             giftBags = inventory.giftBagCount,
             diamonds = inventory.diamonds,
+            items = collectItems(), -- for the Inventory tab
             largeRate = round1(largeRate), -- per minute, last RateWindowMin minutes
             giftRate = round1(giftRate),   -- per minute, last RateWindowMin minutes
             uptime = math.floor(elapsed / 60),       -- minutes since script start
@@ -581,10 +622,10 @@ every(30, function()
     end
 end, 5)
 
--- Raw save-data cache, refreshed every second
+-- Raw save-data cache, refreshed every second (the fruit loop below reads this, same as your original)
 every(1, function() cachedSaveData = Save.Get() end)
 
--- Rainbow fruit & pineapple (direct FireServer + capped to 20 per batch)
+-- Rainbow fruit & pineapple (your original loop, unchanged)
 task.spawn(function()
     while task.wait(2) do
         pcall(function()
@@ -592,11 +633,13 @@ task.spawn(function()
                 for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
                     if type(itemData) == "table" and itemData.id then
                         local fruitName = itemData.id
-
+                        
                         if fruitName == "Pineapple" or fruitName == "Rainbow" then
                             local amount = tonumber(itemData._am) or 1
-                            local toEat = math.min(amount, 20)
-                            game:GetService("ReplicatedStorage").Network["Fruits: Consume"]:FireServer(fruitUID, toEat)
+                            local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
+                            if Event then
+                                Event:FireServer(fruitUID, amount)
+                            end
                             task.wait(1)
                         end
                     end
@@ -645,7 +688,7 @@ every(0.5, function()
     end
 end, 6)
 
--- Auto send mail: Huges, Titanics, gems, and Gift Bags (min 200k) all go to mainUser
+-- Auto send mail: Huges, Titanics and gems all go to mainUser
 every(10, function()
     if not Config.autoSendMail then return end
 
@@ -675,18 +718,6 @@ every(10, function()
             print("[Mailbox] Sent " .. tostring(gem.amount) .. " Gems to " .. Config.mainUser)
             task.wait(2)
         end
-    end
-
-    for _, bag in ipairs(findGiftBags()) do
-        local success = false
-        pcall(function()
-            success = Network.Invoke("Mailbox: Send", Config.mainUser, "Auto-Mailed Gift Bags", "Misc", bag.uid, bag.amount)
-        end)
-        if success then
-            mailed.gift += bag.amount
-            print("[Mailbox] Sent " .. tostring(bag.amount) .. " Gift Bags to " .. Config.mainUser)
-        end
-        task.wait(2)
     end
 end, 12)
 
