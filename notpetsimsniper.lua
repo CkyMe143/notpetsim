@@ -22,7 +22,7 @@ getgenv().SniperConfig = {
     AutoStopWhenBroke = true,
 
     -- Timing & Server Hopping (Set AutoServerHop = true once alt test buys!)
-    AutoServerHop = false,
+    AutoServerHop = true,
     JoinLoadDelaySec = 6,
     ScanTimeSec = 8,
     HopRetrySec = 3,
