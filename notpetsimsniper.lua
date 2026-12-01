@@ -55,14 +55,17 @@ end
 repeat task.wait(1) until LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 
 ----------------------------------------------------------------
--- 1. CORE MODULES
+-- 1. CORE MODULES & REMOTES
 ----------------------------------------------------------------
 local Library = ReplicatedStorage:WaitForChild("Library", 20)
 local Client = Library and Library:WaitForChild("Client", 20)
-if not Client then
-    warn("[Sniper] Failed to locate Client Library!")
+local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 20)
+if not Client or not NetworkFolder then
+    warn("[Sniper] Failed to locate Client Library or Network folder!")
     return
 end
+
+local RequestPurchaseRemote = NetworkFolder:WaitForChild("Booths_RequestPurchase", 20)
 
 local Network, Save, BoothCmds
 for _ = 1, 15 do
@@ -75,8 +78,8 @@ for _ = 1, 15 do
     task.wait(1)
 end
 
-if not (Network and Save and BoothCmds) then
-    warn("[Sniper] Failed to load Network/Save/BoothCmds modules!")
+if not (Network and Save and BoothCmds and RequestPurchaseRemote) then
+    warn("[Sniper] Failed to load required modules or Booths_RequestPurchase!")
     return
 end
 
@@ -267,22 +270,11 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
         end
     end
 
-    -- Try primary Booths_Buy format: (ownerUserId, { [listingUid] = buyQty })
+    -- Exact remote captured from BoothCmds.promptPurchase:
+    -- ReplicatedStorage.Network["Booths_RequestPurchase"]:InvokeServer(ownerUserId, { [listingUid] = buyQty })
     local ok, success, err = pcall(function()
-        return Network.Invoke("Booths_Buy", ownerUserId, { [listingUid] = buyQty })
+        return RequestPurchaseRemote:InvokeServer(ownerUserId, { [tostring(listingUid)] = buyQty })
     end)
-
-    -- Fallback format if PS99 expects (ownerUserId, listingUid, buyQty)
-    if not (ok and success) then
-        local ok2, success2, err2 = pcall(function()
-            return Network.Invoke("Booths_Buy", ownerUserId, listingUid, buyQty)
-        end)
-        if ok2 and success2 then
-            ok, success, err = ok2, success2, err2
-        else
-            err = tostring(err) .. " | fallback: " .. tostring(err2)
-        end
-    end
 
     if ok and success then
         local totalCost = buyQty * priceEach
@@ -295,7 +287,7 @@ local function tryPurchaseListing(ownerUserId, listingUid, listing)
         return true
     else
         local failMsg = string.format(
-            "Saw `%dx %s` @ `%s` gems (Owner: `%s`, UID: `%s`) but `Booths_Buy` failed: `%s`",
+            "Saw `%dx %s` @ `%s` gems (Owner: `%s`, UID: `%s`) but `Booths_RequestPurchase` failed: `%s`",
             buyQty, tostring(itemId), formatNumber(priceEach), tostring(ownerUserId), tostring(listingUid), tostring(err)
         )
         warn("[Sniper] " .. failMsg)
@@ -312,7 +304,6 @@ local function scanAllBooths()
     local booths = getAllBoothStates()
     for ownerKey, boothData in pairs(booths) do
         if type(boothData) == "table" and type(boothData.Listings) == "table" then
-            -- Resolve actual player UserId (boothData.Owner if present, otherwise numeric key)
             local ownerUserId = tonumber(boothData.Owner) or tonumber(ownerKey) or ownerKey
             if ownerUserId ~= LocalPlayer.UserId then
                 for listingUid, listing in pairs(boothData.Listings) do
