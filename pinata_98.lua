@@ -20,7 +20,7 @@ repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.
 -- CONFIG
 ----------------------------------------------------------------
 getgenv().Config = {
-    AreaName = "98 | Colorful Clouds",
+    AreaName = "8 | Backyard",
     GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
 
     TargetFlag = "Fortune Flag",
@@ -31,13 +31,23 @@ getgenv().Config = {
     largeGiftThreshold = 20000,
     giftBagThreshold = 200000,
 
+    -- One-Time Startup Cleanup & Enchants
+    autoDeletePets = true,
+    KeepPet = "Cat",
+    clearEnchants = true,
+    autoEquipEnchants = true,
+    Enchants = {
+        { name = "Treasure Hunter", count = 3 },
+        { name = "Criticals", count = 2 },
+    },
+
     -- Tuning
     DamageInterval = 0.02,  -- seconds between damage hits (several hits are sent per frame when FPS is low)
     MaxHitsPerFrame = 10,   -- safety cap on hits sent in a single frame
     InventoryInterval = 3,  -- seconds between save-data scans
     HideFps = 8,            -- FPS cap while the dark overlay is showing
     ShowFps = 30,           -- FPS cap while the game is shown
-    RateWindowMin = 10,     -- minutes used for the rolling rate sent to the sheet
+    RateWindowMin = 10,     -- minutes used for the rolling rate (UI + Google Sheet)
     StripMap = true,        -- pass at start (and on a timer) that hides/strips map objects
     StripMemory = true,     -- also clear texture, mesh, sound and clothing references to free RAM (needs StripMap)
     StripEverySec = 300,    -- re-run the strip this often (seconds) to catch newly loaded objects
@@ -180,7 +190,7 @@ setRendering(false)
 if setfpscap then setfpscap(Config.HideFps) end
 
 ----------------------------------------------------------------
--- 2. CORE MODULES
+-- 2. CORE MODULES & ONE-TIME STARTUP CLEANUP
 ----------------------------------------------------------------
 local CG = CoreGui or LocalPlayer:WaitForChild("PlayerGui")
 local Library = ReplicatedStorage:WaitForChild("Library", 15)
@@ -202,6 +212,105 @@ end
 if not (Network and Save) then
     warn("Failed to load Network/Save modules!")
     return
+end
+
+-- One-time startup enchant clear (slots 1-6) then equip configured highest-tier enchants
+task.spawn(function()
+    local NetworkFolder = ReplicatedStorage:WaitForChild("Network")
+
+    if Config.clearEnchants then
+        local ClearEvent = NetworkFolder:WaitForChild("Enchants_ClearSlot")
+        for i = 1, 6 do
+            pcall(function()
+                ClearEvent:FireServer(i)
+            end)
+            task.wait(0.2)
+        end
+        task.wait(0.5)
+    end
+
+    if Config.autoEquipEnchants and type(Config.Enchants) == "table" then
+        local ok, data = pcall(Save.Get)
+        local enchants = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Enchant
+        if type(enchants) ~= "table" then return end
+
+        local targets = {}
+        local targetIndex = {}
+        for _, entry in ipairs(Config.Enchants) do
+            local rawName, count
+            if type(entry) == "string" then
+                rawName, count = entry, 1
+            elseif type(entry) == "table" then
+                rawName = entry.name or entry[1]
+                count = tonumber(entry.count or entry.amount or entry[2]) or 1
+            end
+            if type(rawName) == "string" and rawName ~= "" and count > 0 then
+                local key = rawName:lower()
+                if not targetIndex[key] then
+                    targetIndex[key] = #targets + 1
+                    targets[#targets + 1] = { key = key, count = count, books = {} }
+                else
+                    targets[targetIndex[key]].count += count
+                end
+            end
+        end
+
+        for uid, item in pairs(enchants) do
+            if type(item) == "table" and item.id then
+                local idx = targetIndex[tostring(item.id):lower()]
+                if idx then
+                    table.insert(targets[idx].books, {
+                        uid = uid,
+                        tier = tonumber(item.tn) or 1,
+                        amount = tonumber(item._am) or 1,
+                    })
+                end
+            end
+        end
+
+        local EquipEvent = NetworkFolder:WaitForChild("Enchants_Equip")
+        for _, target in ipairs(targets) do
+            table.sort(target.books, function(a, b) return a.tier > b.tier end)
+            local equipped = 0
+            for _, book in ipairs(target.books) do
+                local toEquip = math.min(target.count - equipped, book.amount)
+                for _ = 1, toEquip do
+                    pcall(function()
+                        EquipEvent:FireServer(book.uid)
+                    end)
+                    equipped += 1
+                    task.wait(0.2)
+                end
+                if equipped >= target.count then break end
+            end
+        end
+    end
+end)
+
+-- One-time startup pet deletion (deletes non-Cat pets once and stops)
+if Config.autoDeletePets then
+    task.spawn(function()
+        local ok, data = pcall(Save.Get)
+        local pets = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Pet
+        if type(pets) ~= "table" then return end
+
+        local toDelete = {}
+        for uid, pet in pairs(pets) do
+            if type(pet) == "table" and pet.id then
+                local name = tostring(pet.id)
+                if name ~= Config.KeepPet and not name:find("^Huge ") and not name:find("^Titanic ") then
+                    toDelete[uid] = pet._am or 1
+                end
+            end
+        end
+
+        if next(toDelete) then
+            local Event = ReplicatedStorage:WaitForChild("Network"):WaitForChild("DT_Dispose")
+            pcall(function()
+                Event:InvokeServer(toDelete)
+            end)
+        end
+    end)
 end
 
 local things = Workspace:WaitForChild("__THINGS", 10)
@@ -398,7 +507,7 @@ local function getAreaPart()
 end
 
 ----------------------------------------------------------------
--- 7. GOOGLE SHEETS
+-- 7. ROLLING WINDOW & GOOGLE SHEETS
 ----------------------------------------------------------------
 local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
 local samples = {}
@@ -723,7 +832,7 @@ local valInvGift = createStatRow("Gift Bags (Inv)")
 
 createDivider()
 
--- 2nd Group: Per-minute obtained rates
+-- 2nd Group: Per-minute obtained rates (last 10 minutes)
 local valRateLarge = createStatRow("Large Gift Bag Rate")
 local valRateGift = createStatRow("Gift Bag Rate")
 
@@ -842,17 +951,17 @@ every(1, function()
     if not (bg.Visible and sf.Parent) then return end
 
     local el = os.time() - startTime
-    local se = el > 0 and el or 1
     local h, m, s = math.floor(el / 3600), math.floor((el % 3600) / 60), el % 60
+    local giftRate, largeRate = windowRates()
 
     -- 1st Group: Inventory
     valInvPinata.Text = formatNumber(inventory.pinataCount)
     valInvLarge.Text = formatNumber(inventory.largeGiftBagCount)
     valInvGift.Text = formatNumber(inventory.giftBagCount)
 
-    -- 2nd Group: Obtained per minute
-    valRateLarge.Text = string.format("%.1f/min", (largeGiftBagsGained / se) * 60)
-    valRateGift.Text = string.format("%.1f/min", (giftBagsGained / se) * 60)
+    -- 2nd Group: Obtained per minute (last 10 minutes)
+    valRateLarge.Text = string.format("%.1f/min", largeRate)
+    valRateGift.Text = string.format("%.1f/min", giftRate)
 
     -- 3rd Group: Total obtained in session
     valTotLarge.Text = formatNumber(largeGiftBagsGained)
@@ -867,6 +976,7 @@ end)
 ----------------------------------------------------------------
 local orbQueue = {}
 local lootbagQueue = {}
+local lootbags = things and things:FindFirstChild("Lootbags")
 
 if lootbags then
     for _, bag in ipairs(lootbags:GetChildren()) do
