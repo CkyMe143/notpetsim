@@ -38,7 +38,8 @@ getgenv().Config = {
     autoEquipEnchants = true,
     Enchants = {
         { name = "Treasure Hunter", count = 3 },
-        { name = "Criticals", count = 2 },
+        { name = "Criticals", count = 1 },
+        { name = "Magnet", count = 1 },
     },
 
     -- Tuning
