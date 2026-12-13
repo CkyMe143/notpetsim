@@ -35,13 +35,13 @@ getgenv().Config = {
     DamageInterval = 0.02,  -- seconds between damage hits (several hits are sent per frame when FPS is low)
     MaxHitsPerFrame = 10,   -- safety cap on hits sent in a single frame
     InventoryInterval = 3,  -- seconds between save-data scans
-    HideFps = 8,            -- FPS cap while the black overlay is showing
+    HideFps = 8,            -- FPS cap while the dark overlay is showing
     ShowFps = 30,           -- FPS cap while the game is shown
     RateWindowMin = 10,     -- minutes used for the rolling rate sent to the sheet
     StripMap = true,        -- pass at start (and on a timer) that hides/strips map objects
     StripMemory = true,     -- also clear texture, mesh, sound and clothing references to free RAM (needs StripMap)
     StripEverySec = 300,    -- re-run the strip this often (seconds) to catch newly loaded objects
-    HideGameUI = true,      -- disable the game's own GUI while the black overlay is up
+    HideGameUI = true,      -- disable the game's own GUI while the overlay is up
 }
 
 ----------------------------------------------------------------
@@ -77,9 +77,6 @@ if Terrain then
     Terrain.WaterTransparency = 1
 end
 
--- Per-class handler lookup: IsA chain runs once per ClassName, then it's a table hit.
--- StripMemory clears texture / mesh / sound references but keeps the instances, so game
--- scripts that index them don't error, and the engine can release the assets from RAM.
 local function hidePart(v)
     v.Material = Enum.Material.Plastic
     v.Transparency = 1
@@ -95,7 +92,7 @@ local function hideDecal(v)
     if Config.StripMemory then v.Texture = "" end
 end
 local function disable(v) v.Enabled = false end
-local function clearEmitter(v) -- ParticleEmitter, Trail, Beam
+local function clearEmitter(v)
     v.Enabled = false
     if Config.StripMemory then v.Texture = "" end
 end
@@ -161,16 +158,13 @@ local function optimizeObject(v)
     if handler then pcall(handler, v) end
 end
 
--- Chunked pass over the world, lighting and sound service. Runs once at start and again
--- on a timer (section 8) instead of a DescendantAdded listener, which would run Lua for
--- every object that spawns in the farm zone.
 local function stripWorkspace()
     local n = 0
     for _, root in ipairs({ Workspace, Lighting, SoundService }) do
         for _, v in ipairs(root:GetDescendants()) do
             optimizeObject(v)
             n += 1
-            if n % 500 == 0 then task.wait() end -- don't freeze the client on big maps
+            if n % 500 == 0 then task.wait() end
         end
     end
 end
@@ -182,9 +176,8 @@ if Config.StripMemory then
     pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
 end
 
-setRendering(false) -- overlay is up by default, no point rendering the world
+setRendering(false)
 if setfpscap then setfpscap(Config.HideFps) end
-print("[Optimization] Low Map + Low CPU loaded")
 
 ----------------------------------------------------------------
 -- 2. CORE MODULES
@@ -235,13 +228,13 @@ local inventory = {
     largeGiftBagCount = 0,
     pinataUid = nil,
     flagUid = nil,
-    giftSends = {},  -- { {uid=, amt=, name=}, ... }
+    giftSends = {},
 }
 
 local hasBaseline = false
 local lastGift, lastLarge = 0, 0
-local mailed = { gift = 0, large = 0 } -- bags this script mailed away (added back into the rate)
-local cachedSaveData = nil -- raw save table for the fruit loop
+local mailed = { gift = 0, large = 0 }
+local cachedSaveData = nil
 
 UIS.InputBegan:Connect(function(_, gp) if not gp then lastInput = tick() end end)
 
@@ -253,6 +246,7 @@ local FLAG_CATEGORIES = { "Misc", "Consumables", "Flag" }
 local function refreshInventory()
     local ok, data = pcall(Save.Get)
     if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then return end
+    cachedSaveData = data
     local inv = data.Inventory
 
     local pinataUid, flagUid
@@ -273,16 +267,17 @@ local function refreshInventory()
                         local idLower = tostring(id):lower()
                         if idLower == "large gift bag" or idLower == "giant gift bag" then
                             large += amt
+                            if amt >= Config.largeGiftThreshold then
+                                giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = id }
+                            end
                         elseif idLower == "gift bag" then
                             gift += amt
+                            if amt >= Config.giftBagThreshold then
+                                giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = id }
+                            end
                         elseif idLower == "mini pinata" then
                             pinatas += amt
                             pinataUid = pinataUid or uid
-                        end
-                        if id == "Large Gift Bag" and amt >= Config.largeGiftThreshold then
-                            giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = "Large Gift Bags" }
-                        elseif id == "Gift Bag" and amt >= Config.giftBagThreshold then
-                            giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = "Gift Bags" }
                         end
                     end
                 end
@@ -290,7 +285,6 @@ local function refreshInventory()
         end
     end
 
-    -- Diamonds live in Currency (fall back to id "Currency" only if no "Diamonds" entry exists)
     local diamonds, fallback = 0, 0
     if type(inv.Currency) == "table" then
         for _, item in pairs(inv.Currency) do
@@ -305,7 +299,6 @@ local function refreshInventory()
     end
     if diamonds == 0 then diamonds = fallback end
 
-    -- Gained = sum of increases, so mailing bags out doesn't freeze the counter.
     if hasBaseline then
         if gift > lastGift then giftBagsGained += gift - lastGift end
         if large > lastLarge then largeGiftBagsGained += large - lastLarge end
@@ -322,11 +315,9 @@ local function refreshInventory()
     inventory.giftSends = giftSends
 end
 
--- Pets are the biggest table in the save, so scan them only when the mail job needs them
 local function findBigPets()
     local list = {}
-    local ok, data = pcall(Save.Get)
-    local pets = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Pet
+    local pets = cachedSaveData and type(cachedSaveData.Inventory) == "table" and cachedSaveData.Inventory.Pet
     if type(pets) ~= "table" then return list end
     for uid, pet in pairs(pets) do
         if type(pet) == "table" and pet.id then
@@ -349,7 +340,6 @@ local function trackBreakable(v)
     if v:GetAttribute("BreakableID") == "Pinata" then
         activePinatas[v] = true
     else
-        -- attribute may be set after parenting
         local conn
         conn = v:GetAttributeChangedSignal("BreakableID"):Connect(function()
             if v:GetAttribute("BreakableID") == "Pinata" then
@@ -372,7 +362,6 @@ end
 local areaPart, areaKind
 local MAP_FOLDERS = { "Map", "Map2", "Map3" }
 
--- Look in every map folder for the area (the original only looked in the first one that exists)
 local function findArea()
     for _, name in ipairs(MAP_FOLDERS) do
         local folder = Workspace:FindFirstChild(name)
@@ -383,8 +372,6 @@ local function findArea()
 end
 
 local function getAreaPart()
-    -- Keep the break zone once found. While only the teleport pad is known, look again
-    -- every call so the break zone is picked up as soon as it streams in.
     if areaPart and areaKind == "BREAK_ZONE" and areaPart:IsDescendantOf(Workspace) then
         return areaPart
     end
@@ -410,33 +397,10 @@ local function getAreaPart()
     return nil
 end
 
--- Text for the overlay, so you can see what the script found without opening Dex
-local function zoneStatus()
-    if areaKind == "BREAK_ZONE" then return "break zone found" end
-    if areaKind then return "teleport pad only" end
-    local similar = {}
-    for _, name in ipairs(MAP_FOLDERS) do
-        local folder = Workspace:FindFirstChild(name)
-        if folder then
-            for _, child in ipairs(folder:GetChildren()) do
-                if #similar < 3 and child.Name:find("98", 1, true) then
-                    similar[#similar + 1] = child.Name
-                end
-            end
-        end
-    end
-    if #similar > 0 then return "NOT FOUND, similar: " .. table.concat(similar, ", ") end
-    return "NOT FOUND"
-end
-
 ----------------------------------------------------------------
 -- 7. GOOGLE SHEETS
 ----------------------------------------------------------------
 local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
-
--- Rolling NET rate over RateWindowMin minutes, from the bag counts in the inventory.
--- It goes negative when bags leave faster than they arrive (e.g. being opened).
--- Bags this script mails away are added back, so mailing doesn't count as a drop.
 local samples = {}
 
 local function bagTotals()
@@ -444,12 +408,11 @@ local function bagTotals()
 end
 
 local function recordSample()
-    if not hasBaseline then return end -- wait for the first inventory scan
+    if not hasBaseline then return end
     local gift, large = bagTotals()
     local now = os.clock()
     samples[#samples + 1] = { t = now, gift = gift, large = large }
     local windowStart = now - Config.RateWindowMin * 60
-    -- drop old samples but keep the newest one at or before the window start
     while samples[2] and samples[2].t <= windowStart do
         table.remove(samples, 1)
     end
@@ -481,15 +444,15 @@ local function sendToGoogleSheets()
             largeBags = inventory.largeGiftBagCount,
             giftBags = inventory.giftBagCount,
             diamonds = inventory.diamonds,
-            largeRate = round1(largeRate), -- per minute, last RateWindowMin minutes
-            giftRate = round1(giftRate),   -- per minute, last RateWindowMin minutes
-            uptime = math.floor(elapsed / 60),       -- minutes since script start
+            largeRate = round1(largeRate),
+            giftRate = round1(giftRate),
+            uptime = math.floor(elapsed / 60),
         }),
     })
 end
 
 ----------------------------------------------------------------
--- 8. SLOW-JOB SCHEDULER (one loop instead of ~12)
+-- 8. SLOW-JOB SCHEDULER
 ----------------------------------------------------------------
 local jobs = {}
 local function every(interval, fn, firstDelay)
@@ -518,19 +481,15 @@ task.spawn(function()
     end
 end)
 
--- Inventory scan
 every(Config.InventoryInterval, refreshInventory)
 
--- Re-run the strip now and then so newly streamed-in objects get cleaned too
 if Config.StripMap then
     every(Config.StripEverySec, stripWorkspace, Config.StripEverySec)
 end
 
--- Sheets sync
 every(15, recordSample)
 every(180, sendToGoogleSheets, 8)
 
--- Keep player in farm zone
 every(1, function()
     local hrp = getHRP()
     local part = getAreaPart()
@@ -539,43 +498,25 @@ every(1, function()
     end
 end)
 
--- Free gifts 1..12
 every(30, function()
-    local remote = ReplicatedStorage.Network["Redeem Free Gift"]
     for i = 1, 12 do
-        remote:InvokeServer(i)
+        pcall(Network.Invoke, "Redeem Free Gift", i)
         task.wait(0.2)
     end
 end, 5)
 
--- Raw save-data cache, refreshed every second (the fruit loop below reads this, same as your original)
-every(1, function() cachedSaveData = Save.Get() end)
-
--- Rainbow fruit & pineapple (your original loop, unchanged)
-task.spawn(function()
-    while task.wait(2) do
-        pcall(function()
-            if cachedSaveData and cachedSaveData.Inventory and cachedSaveData.Inventory.Fruit then
-                for fruitUID, itemData in pairs(cachedSaveData.Inventory.Fruit) do
-                    if type(itemData) == "table" and itemData.id then
-                        local fruitName = itemData.id
-                        
-                        if fruitName == "Pineapple" or fruitName == "Rainbow" then
-                            local amount = tonumber(itemData._am) or 1
-                            local Event = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Fruits: Consume")
-                            if Event then
-                                Event:FireServer(fruitUID, amount)
-                            end
-                            task.wait(1)
-                        end
-                    end
-                end
-            end
-        end)
+every(2, function()
+    local fruits = cachedSaveData and cachedSaveData.Inventory and cachedSaveData.Inventory.Fruit
+    if type(fruits) ~= "table" then return end
+    for fruitUID, itemData in pairs(fruits) do
+        if type(itemData) == "table" and (itemData.id == "Pineapple" or itemData.id == "Rainbow") then
+            local amount = tonumber(itemData._am) or 1
+            pcall(Network.Fire, "Fruits: Consume", fruitUID, amount)
+            task.wait(0.5)
+        end
     end
-end)
+end, 3)
 
--- Auto place flag
 local function isFlagInMyArea()
     local flags = things and things:FindFirstChild("Flags")
     local hrp = getHRP()
@@ -591,60 +532,40 @@ end
 
 every(5, function()
     if inventory.flagUid and not isFlagInMyArea() then
-        local net = ReplicatedStorage:FindFirstChild("Network")
-        local event = net and net:FindFirstChild("FlexibleFlags_Consume")
-        if event then
-            event:InvokeServer(Config.TargetFlag, inventory.flagUid, nil)
-            task.wait(2)
-        end
+        local ok = pcall(Network.Invoke, "FlexibleFlags_Consume", Config.TargetFlag, inventory.flagUid, nil)
+        if ok then task.wait(2) end
     end
 end, 6)
 
--- Auto claim mail
 every(5, function()
     if Config.autoClaimMail then
-        Network.Invoke("Mailbox: Claim All")
+        pcall(Network.Invoke, "Mailbox: Claim All")
     end
 end, 4)
 
--- Auto send mail
 every(10, function()
     if not Config.autoSendMail then return end
 
-    local giftSends = inventory.giftSends
-    local bigPets = findBigPets()
-
-    for _, entry in ipairs(giftSends) do
+    for _, entry in ipairs(inventory.giftSends) do
         local ok, sent = pcall(Network.Invoke, "Mailbox: Send", Config.mainUser, "", "Misc", entry.uid, entry.amt)
         if ok and sent then
-            if entry.name == "Large Gift Bags" then
+            if entry.name:lower():find("large") or entry.name:lower():find("giant") then
                 mailed.large += entry.amt
             else
                 mailed.gift += entry.amt
             end
-            print("[Mailbox] Sent " .. entry.name .. " to " .. Config.mainUser)
         end
         task.wait(1)
     end
 
-    for _, pet in ipairs(bigPets) do
-        pcall(function()
-            ReplicatedStorage.Network.Locking_SetLocked:InvokeServer(pet.uid, false)
-        end)
-        task.wait(1.5)
-
-        local success = false
-        pcall(function()
-            success = Network.Invoke("Mailbox: Send", Config.mainUser, "Auto-Mailed Pet", "Pet", pet.uid, 1)
-        end)
-        if success then
-            print("[Mailbox] Unlocked and sent " .. pet.name .. " to " .. Config.mainUser)
-        end
+    for _, pet in ipairs(findBigPets()) do
+        pcall(Network.Invoke, "Locking_SetLocked", pet.uid, false)
+        task.wait(1.2)
+        pcall(Network.Invoke, "Mailbox: Send", Config.mainUser, "Auto-Mailed Pet", "Pet", pet.uid, 1)
         task.wait(1)
     end
 end, 12)
 
--- Anti-AFK
 every(120, function()
     VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
     task.wait(0.1)
@@ -660,53 +581,190 @@ every(120, function()
 end, 120)
 
 ----------------------------------------------------------------
--- 9. UI
+-- 9. LUCKY PIÑATA FARM CARD UI
 ----------------------------------------------------------------
 if CG:FindFirstChild("AFK_Saver_UI") then CG.AFK_Saver_UI:Destroy() end
 if CG:FindFirstChild("AFK_Toggle_Btn") then CG.AFK_Toggle_Btn:Destroy() end
 
-local sf = Instance.new("ScreenGui", CG)
+local sf = Instance.new("ScreenGui")
 sf.Name = "AFK_Saver_UI"
 sf.ResetOnSpawn = false
+sf.IgnoreGuiInset = true
+sf.DisplayOrder = 100
+sf.Parent = CG
 
-local bg = Instance.new("Frame", sf)
+-- Full-screen dark backdrop
+local bg = Instance.new("Frame")
 bg.Size = UDim2.new(1, 0, 1, 0)
-bg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+bg.BackgroundColor3 = Color3.fromRGB(16, 19, 23)
 bg.BorderSizePixel = 0
+bg.Parent = sf
 
-local txt = Instance.new("TextLabel", bg)
-txt.Size = UDim2.new(1, 0, 0.75, 0)
-txt.Position = UDim2.new(0, 0, 0.03, 0)
-txt.BackgroundTransparency = 1
-txt.TextColor3 = Color3.fromRGB(0, 255, 120)
-txt.Font = Enum.Font.Code
-txt.TextSize = 13
-txt.Text = "Starting Session Tracker..."
+-- Centered responsive card container
+local container = Instance.new("Frame")
+container.AnchorPoint = Vector2.new(0.5, 0.5)
+container.Position = UDim2.new(0.5, 0, 0.48, 0)
+container.Size = UDim2.new(0.92, 0, 0.86, 0)
+container.BackgroundTransparency = 1
+container.Parent = bg
 
-local btn = Instance.new("TextButton", bg)
-btn.Size = UDim2.new(0, 140, 0, 45)
-btn.Position = UDim2.new(0.5, -70, 0.82, 0)
-btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-btn.Font = Enum.Font.Code
-btn.TextSize = 16
-btn.Text = "Show Game"
-Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MaxSize = Vector2.new(540, 620)
+sizeConstraint.Parent = container
 
-local miniGui = Instance.new("ScreenGui", CG)
+local layout = Instance.new("UIListLayout")
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+layout.VerticalAlignment = Enum.VerticalAlignment.Center
+layout.Padding = UDim.new(0, 8)
+layout.Parent = container
+
+local orderCounter = 0
+local function nextOrder()
+    orderCounter += 1
+    return orderCounter
+end
+
+-- Title: Lucky Piñata Farm
+local titleLabel = Instance.new("TextLabel")
+titleLabel.LayoutOrder = nextOrder()
+titleLabel.Size = UDim2.new(1, 0, 0, 38)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.Text = "Lucky Piñata Farm"
+titleLabel.TextColor3 = Color3.fromRGB(62, 224, 165)
+titleLabel.TextScaled = true
+titleLabel.Parent = container
+
+local titleConstraint = Instance.new("UITextSizeConstraint")
+titleConstraint.MaxTextSize = 24
+titleConstraint.MinTextSize = 15
+titleConstraint.Parent = titleLabel
+
+-- Glowing horizontal mint divider line
+local function createDivider()
+    local spacerTop = Instance.new("Frame")
+    spacerTop.LayoutOrder = nextOrder()
+    spacerTop.Size = UDim2.new(1, 0, 0, 2)
+    spacerTop.BackgroundTransparency = 1
+    spacerTop.Parent = container
+
+    local line = Instance.new("Frame")
+    line.LayoutOrder = nextOrder()
+    line.Size = UDim2.new(1, 0, 0, 2)
+    line.BorderSizePixel = 0
+    line.BackgroundColor3 = Color3.fromRGB(62, 224, 165)
+    line.Parent = container
+
+    local grad = Instance.new("UIGradient")
+    grad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0.0, 1.0),
+        NumberSequenceKeypoint.new(0.18, 0.2),
+        NumberSequenceKeypoint.new(0.5, 0.0),
+        NumberSequenceKeypoint.new(0.82, 0.2),
+        NumberSequenceKeypoint.new(1.0, 1.0),
+    })
+    grad.Parent = line
+
+    local spacerBottom = Instance.new("Frame")
+    spacerBottom.LayoutOrder = nextOrder()
+    spacerBottom.Size = UDim2.new(1, 0, 0, 2)
+    spacerBottom.BackgroundTransparency = 1
+    spacerBottom.Parent = container
+end
+
+-- Rounded dark stat bar with left label & right cyan value
+local function createStatRow(labelText)
+    local row = Instance.new("Frame")
+    row.LayoutOrder = nextOrder()
+    row.Size = UDim2.new(1, 0, 0, 36)
+    row.BackgroundColor3 = Color3.fromRGB(26, 31, 37)
+    row.BorderSizePixel = 0
+    row.Parent = container
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = row
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(38, 45, 54)
+    stroke.Thickness = 1
+    stroke.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.58, 0, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(205, 212, 220)
+    lbl.TextSize = 14
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local val = Instance.new("TextLabel")
+    val.Size = UDim2.new(0.42, -14, 1, 0)
+    val.Position = UDim2.new(0.58, 0, 0, 0)
+    val.BackgroundTransparency = 1
+    val.Font = Enum.Font.GothamBold
+    val.Text = "0"
+    val.TextColor3 = Color3.fromRGB(56, 232, 185)
+    val.TextSize = 15
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    val.Parent = row
+
+    return val
+end
+
+-- 1st Group: Inventory counts
+local valInvPinata = createStatRow("Piñatas (Inv)")
+local valInvLarge = createStatRow("Large Gift Bags (Inv)")
+local valInvGift = createStatRow("Gift Bags (Inv)")
+
+createDivider()
+
+-- 2nd Group: Per-minute obtained rates
+local valRateLarge = createStatRow("Large Gift Bag Rate")
+local valRateGift = createStatRow("Gift Bag Rate")
+
+createDivider()
+
+-- 3rd Group: Total obtained in session
+local valTotLarge = createStatRow("Total Large Gift Bags")
+local valTotGift = createStatRow("Total Gift Bags")
+
+createDivider()
+
+-- 4th Group: Session time
+local valTimeSession = createStatRow("Time Session")
+
+-- Corner Toggle Button (always visible on top)
+local miniGui = Instance.new("ScreenGui")
 miniGui.Name = "AFK_Toggle_Btn"
 miniGui.ResetOnSpawn = false
+miniGui.IgnoreGuiInset = true
+miniGui.DisplayOrder = 105
+miniGui.Parent = CG
 
-local miniBtn = Instance.new("TextButton", miniGui)
-miniBtn.Size = UDim2.new(0, 120, 0, 45)
-miniBtn.Position = UDim2.new(0.5, -60, 0.05, 0)
-miniBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-miniBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
-miniBtn.Font = Enum.Font.Code
-miniBtn.TextSize = 14
-miniBtn.Text = "[ Hide Game ]"
-miniBtn.Visible = false
-Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 6)
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.AnchorPoint = Vector2.new(1, 1)
+toggleBtn.Position = UDim2.new(1, -16, 1, -16)
+toggleBtn.Size = UDim2.new(0, 112, 0, 38)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(26, 31, 37)
+toggleBtn.TextColor3 = Color3.fromRGB(62, 224, 165)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Text = "Show Game"
+toggleBtn.Parent = miniGui
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 19)
+btnCorner.Parent = toggleBtn
+
+local btnStroke = Instance.new("UIStroke")
+btnStroke.Color = Color3.fromRGB(62, 224, 165)
+btnStroke.Thickness = 1.5
+btnStroke.Parent = toggleBtn
 
 local overlayShown = true
 local hiddenGuis = {}
@@ -734,7 +792,6 @@ local function setGameUiVisible(visible)
     end
 end
 
--- GUIs the game adds while the overlay is up get disabled too
 LocalPlayer:WaitForChild("PlayerGui").ChildAdded:Connect(function(gui)
     if overlayShown and Config.HideGameUI and gui:IsA("ScreenGui") and gui ~= sf and gui ~= miniGui then
         task.defer(function()
@@ -746,35 +803,41 @@ LocalPlayer:WaitForChild("PlayerGui").ChildAdded:Connect(function(gui)
     end
 end)
 
-btn.MouseButton1Click:Connect(function()
-    bg.Visible = false
-    miniBtn.Visible = true
-    overlayShown = false
-    setGameUiVisible(true)
-    setRendering(true)
-    if setfpscap then setfpscap(Config.ShowFps) end
-end)
-
-miniBtn.MouseButton1Click:Connect(function()
-    bg.Visible = true
-    miniBtn.Visible = false
-    overlayShown = true
-    setGameUiVisible(false)
-    setRendering(false)
-    if setfpscap then setfpscap(Config.HideFps) end
-end)
-
-setGameUiVisible(false) -- overlay starts visible
-
-local function abbreviate(n)
-    local units = { {1e15, "Qa"}, {1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"} }
-    for _, u in ipairs(units) do
-        if n >= u[1] then return string.format("%.2f%s", n / u[1], u[2]) end
+toggleBtn.MouseButton1Click:Connect(function()
+    overlayShown = not overlayShown
+    bg.Visible = overlayShown
+    if overlayShown then
+        toggleBtn.Text = "Show Game"
+        toggleBtn.TextColor3 = Color3.fromRGB(62, 224, 165)
+        setGameUiVisible(false)
+        setRendering(false)
+        if setfpscap then setfpscap(Config.HideFps) end
+    else
+        toggleBtn.Text = "Hide Game"
+        toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        setGameUiVisible(true)
+        setRendering(true)
+        if setfpscap then setfpscap(Config.ShowFps) end
     end
-    return string.format("%d", math.floor(n))
+end)
+
+setGameUiVisible(false)
+
+local function formatNumber(n)
+    n = math.floor(n or 0)
+    if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
+    if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if n >= 1e5 then return string.format("%.2fK", n / 1e3) end
+    local formatted = tostring(n)
+    while true do
+        local k
+        formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return formatted
 end
 
--- Stats text only updates while the overlay is visible
+-- Update UI values every second while overlay is shown
 every(1, function()
     if not (bg.Visible and sf.Parent) then return end
 
@@ -782,66 +845,70 @@ every(1, function()
     local se = el > 0 and el or 1
     local h, m, s = math.floor(el / 3600), math.floor((el % 3600) / 60), el % 60
 
-    txt.Text = string.format(
-        "%s Farming\n" ..
-        "Uptime: [%02d:%02d:%02d]  |  Idle Time: %ds\n" ..
-        "Diamonds: %s\n" ..
-        "Zone: %s\n\n" ..
-        "Mini Piñatas:\n" ..
-        "├ In Inv: %d\n" ..
-        "├ Spawned: %d\n" ..
-        "└ Rate: %.1f/min\n\n" ..
-        "Gift Bags:\n" ..
-        "├ In Inv: %d\n" ..
-        "├ Gained: +%d\n" ..
-        "└ Rate: %.1f/min\n\n" ..
-        "Large Gift Bags:\n" ..
-        "├ In Inv: %d\n" ..
-        "├ Gained: +%d\n" ..
-        "└ Rate: %.1f/min",
-        LocalPlayer.Name,
-        h, m, s, math.floor(tick() - lastInput),
-        abbreviate(inventory.diamonds),
-        zoneStatus(),
-        inventory.pinataCount, pinatasSpawned, (pinatasSpawned / se) * 60,
-        inventory.giftBagCount, giftBagsGained, (giftBagsGained / se) * 60,
-        inventory.largeGiftBagCount, largeGiftBagsGained, (largeGiftBagsGained / se) * 60
-    )
+    -- 1st Group: Inventory
+    valInvPinata.Text = formatNumber(inventory.pinataCount)
+    valInvLarge.Text = formatNumber(inventory.largeGiftBagCount)
+    valInvGift.Text = formatNumber(inventory.giftBagCount)
+
+    -- 2nd Group: Obtained per minute
+    valRateLarge.Text = string.format("%.1f/min", (largeGiftBagsGained / se) * 60)
+    valRateGift.Text = string.format("%.1f/min", (giftBagsGained / se) * 60)
+
+    -- 3rd Group: Total obtained in session
+    valTotLarge.Text = formatNumber(largeGiftBagsGained)
+    valTotGift.Text = formatNumber(giftBagsGained)
+
+    -- 4th Group: Session time
+    valTimeSession.Text = string.format("%02d:%02d:%02d", h, m, s)
 end)
 
 ----------------------------------------------------------------
--- 10. LOOTBAGS / ORBS
+-- 10. BUFFERED LOOTBAGS / ORBS
 ----------------------------------------------------------------
-local lootbags = things and things:FindFirstChild("Lootbags")
+local orbQueue = {}
+local lootbagQueue = {}
+
 if lootbags then
-    lootbags.ChildAdded:Connect(function(lootbag)
-        task.wait()
-        if lootbag then
-            pcall(Network.Fire, "Lootbags_Claim", { lootbag.Name })
-        end
+    for _, bag in ipairs(lootbags:GetChildren()) do
+        lootbagQueue[#lootbagQueue + 1] = bag.Name
+    end
+    lootbags.ChildAdded:Connect(function(bag)
+        lootbagQueue[#lootbagQueue + 1] = bag.Name
     end)
 end
 
 pcall(function()
     Network.Fired("Orbs: Create"):Connect(function(infoTable)
-        local orbs = table.create(#infoTable)
-        for _, v in ipairs(infoTable) do orbs[#orbs + 1] = v.id end
-        Network.Fire("Orbs: Collect", orbs)
+        for _, v in ipairs(infoTable) do
+            orbQueue[#orbQueue + 1] = v.id
+        end
     end)
 end)
 
+every(0.3, function()
+    if #orbQueue > 0 then
+        local batch = orbQueue
+        orbQueue = {}
+        pcall(Network.Fire, "Orbs: Collect", batch)
+    end
+    if #lootbagQueue > 0 then
+        local batch = lootbagQueue
+        lootbagQueue = {}
+        pcall(Network.Fire, "Lootbags_Claim", batch)
+    end
+end)
+
 ----------------------------------------------------------------
--- 11. FARM LOOP: damage + spawn (only fast loop in the script)
+-- 11. FARM LOOP: damage + spawn
 ----------------------------------------------------------------
 local lastSpawn = 0
 local lastDamage = os.clock()
 task.spawn(function()
     while true do
-        task.wait() -- one frame; hits are batched below so a low FPS cap doesn't limit the hit rate
+        task.wait()
 
         local hrp = getHRP()
         if hrp then
-            -- How many DamageInterval steps passed since the last frame = hits to send now
             local now = os.clock()
             local hits = math.floor((now - lastDamage) / Config.DamageInterval)
             if hits > Config.MaxHitsPerFrame then
