@@ -20,7 +20,7 @@ repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.
 -- CONFIG
 ----------------------------------------------------------------
 getgenv().Config = {
-    AreaName = "7 | Farm",
+    AreaName = "98 | Colorful Clouds",
     GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
 
     TargetFlag = "Fortune Flag",
@@ -216,17 +216,20 @@ end
 
 -- One-time startup enchant clear (slots 1-6) then equip configured highest-tier enchants
 task.spawn(function()
-    local NetworkFolder = ReplicatedStorage:WaitForChild("Network")
+    local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 10)
+    if not NetworkFolder then return end
 
     if Config.clearEnchants then
-        local ClearEvent = NetworkFolder:WaitForChild("Enchants_ClearSlot")
-        for i = 1, 6 do
-            pcall(function()
-                ClearEvent:FireServer(i)
-            end)
-            task.wait(0.2)
+        local ClearEvent = NetworkFolder:FindFirstChild("Enchants_ClearSlot")
+        if ClearEvent then
+            for i = 1, 6 do
+                pcall(function()
+                    ClearEvent:FireServer(i)
+                end)
+                task.wait(0.2)
+            end
+            task.wait(0.5)
         end
-        task.wait(0.5)
     end
 
     if Config.autoEquipEnchants and type(Config.Enchants) == "table" then
@@ -268,20 +271,22 @@ task.spawn(function()
             end
         end
 
-        local EquipEvent = NetworkFolder:WaitForChild("Enchants_Equip")
-        for _, target in ipairs(targets) do
-            table.sort(target.books, function(a, b) return a.tier > b.tier end)
-            local equipped = 0
-            for _, book in ipairs(target.books) do
-                local toEquip = math.min(target.count - equipped, book.amount)
-                for _ = 1, toEquip do
-                    pcall(function()
-                        EquipEvent:FireServer(book.uid)
-                    end)
-                    equipped += 1
-                    task.wait(0.2)
+        local EquipEvent = NetworkFolder:FindFirstChild("Enchants_Equip")
+        if EquipEvent then
+            for _, target in ipairs(targets) do
+                table.sort(target.books, function(a, b) return a.tier > b.tier end)
+                local equipped = 0
+                for _, book in ipairs(target.books) do
+                    local toEquip = math.min(target.count - equipped, book.amount)
+                    for _ = 1, toEquip do
+                        pcall(function()
+                            EquipEvent:FireServer(book.uid)
+                        end)
+                        equipped += 1
+                        task.wait(0.2)
+                    end
+                    if equipped >= target.count then break end
                 end
-                if equipped >= target.count then break end
             end
         end
     end
@@ -305,10 +310,13 @@ if Config.autoDeletePets then
         end
 
         if next(toDelete) then
-            local Event = ReplicatedStorage:WaitForChild("Network"):WaitForChild("DT_Dispose")
-            pcall(function()
-                Event:InvokeServer(toDelete)
-            end)
+            local NetworkFolder = ReplicatedStorage:FindFirstChild("Network")
+            local Event = NetworkFolder and NetworkFolder:FindFirstChild("DT_Dispose")
+            if Event then
+                pcall(function()
+                    Event:InvokeServer(toDelete)
+                end)
+            end
         end
     end)
 end
@@ -978,10 +986,6 @@ local orbQueue = {}
 local queuedOrbIds = {}
 local lootbagQueue = {}
 
-local NetworkFolder = ReplicatedStorage:WaitForChild("Network")
-local OrbCollectEvent = NetworkFolder:WaitForChild("Orbs: Collect")
-local LootbagClaimEvent = NetworkFolder:WaitForChild("Lootbags_Claim")
-
 local lootbags = things and things:FindFirstChild("Lootbags")
 if lootbags then
     for _, bag in ipairs(lootbags:GetChildren()) do
@@ -1010,33 +1014,26 @@ if orbsFolder then
     end)
 end
 
-local orbsCreate = NetworkFolder:FindFirstChild("Orbs: Create")
-if orbsCreate then
-    pcall(function()
-        orbsCreate.OnClientEvent:Connect(function(infoTable)
-            if type(infoTable) ~= "table" then return end
-            for _, v in ipairs(infoTable) do
-                addOrbId(type(v) == "table" and v.id or v)
-            end
-        end)
+pcall(function()
+    Network.Fired("Orbs: Create"):Connect(function(infoTable)
+        if type(infoTable) ~= "table" then return end
+        for _, v in ipairs(infoTable) do
+            addOrbId(type(v) == "table" and v.id or v)
+        end
     end)
-end
+end)
 
 every(0.3, function()
     if #orbQueue > 0 then
         local batch = orbQueue
         orbQueue = {}
         queuedOrbIds = {}
-        pcall(function()
-            OrbCollectEvent:FireServer(batch)
-        end)
+        pcall(Network.Fire, "Orbs: Collect", batch)
     end
     if #lootbagQueue > 0 then
         local batch = lootbagQueue
         lootbagQueue = {}
-        pcall(function()
-            LootbagClaimEvent:FireServer(batch)
-        end)
+        pcall(Network.Fire, "Lootbags_Claim", batch)
     end
 end)
 
