@@ -20,7 +20,7 @@ repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.
 -- CONFIG
 ----------------------------------------------------------------
 getgenv().Config = {
-    AreaName = "98 | Colorful Clouds",
+    AreaName = "7 | Farm",
     GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
 
     TargetFlag = "Fortune Flag",
