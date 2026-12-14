@@ -38,8 +38,7 @@ getgenv().Config = {
     autoEquipEnchants = true,
     Enchants = {
         { name = "Treasure Hunter", count = 3 },
-        { name = "Criticals", count = 1 },
-        { name = "Magnet", count = 1 },
+        { name = "Criticals", count = 2 },
     },
 
     -- Tuning
@@ -981,61 +980,24 @@ every(1, function()
 end)
 
 ----------------------------------------------------------------
--- 10. BUFFERED LOOTBAGS / ORBS
+-- 10. LOOTBAGS / ORBS
 ----------------------------------------------------------------
-local orbQueue = {}
-local queuedOrbIds = {}
-local lootbagQueue = {}
-
 local lootbags = things and things:FindFirstChild("Lootbags")
 if lootbags then
-    for _, bag in ipairs(lootbags:GetChildren()) do
-        lootbagQueue[#lootbagQueue + 1] = bag.Name
-    end
-    lootbags.ChildAdded:Connect(function(bag)
-        lootbagQueue[#lootbagQueue + 1] = bag.Name
-    end)
-end
-
-local function addOrbId(rawId)
-    local id = tonumber(rawId)
-    if id and not queuedOrbIds[id] then
-        queuedOrbIds[id] = true
-        orbQueue[#orbQueue + 1] = id
-    end
-end
-
-local orbsFolder = things and things:FindFirstChild("Orbs")
-if orbsFolder then
-    for _, orb in ipairs(orbsFolder:GetChildren()) do
-        addOrbId(orb.Name)
-    end
-    orbsFolder.ChildAdded:Connect(function(orb)
-        addOrbId(orb.Name)
+    lootbags.ChildAdded:Connect(function(lootbag)
+        task.wait()
+        if lootbag then
+            pcall(Network.Fire, "Lootbags_Claim", { lootbag.Name })
+        end
     end)
 end
 
 pcall(function()
     Network.Fired("Orbs: Create"):Connect(function(infoTable)
-        if type(infoTable) ~= "table" then return end
-        for _, v in ipairs(infoTable) do
-            addOrbId(type(v) == "table" and v.id or v)
-        end
+        local orbs = table.create(#infoTable)
+        for _, v in ipairs(infoTable) do orbs[#orbs + 1] = v.id end
+        Network.Fire("Orbs: Collect", orbs)
     end)
-end)
-
-every(0.3, function()
-    if #orbQueue > 0 then
-        local batch = orbQueue
-        orbQueue = {}
-        queuedOrbIds = {}
-        pcall(Network.Fire, "Orbs: Collect", batch)
-    end
-    if #lootbagQueue > 0 then
-        local batch = lootbagQueue
-        lootbagQueue = {}
-        pcall(Network.Fire, "Lootbags_Claim", batch)
-    end
 end)
 
 ----------------------------------------------------------------
