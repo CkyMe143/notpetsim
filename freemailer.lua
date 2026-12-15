@@ -4,6 +4,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 repeat task.wait(0.5) until LocalPlayer
@@ -60,7 +61,6 @@ local function normalizeText(str)
         :lower()
 end
 
--- Finds an item in Save.Get().Inventory by exact or partial name (case-insensitive)
 local function searchInventoryItem(query)
     local needle = normalizeText(query)
     if needle == "" then return nil end
@@ -124,7 +124,7 @@ local function searchInventoryItem(query)
 end
 
 ----------------------------------------------------------------
--- 3. THEME & LANDSCAPE WINDOW
+-- 3. THEME & COMPACT CENTERED WINDOW
 ----------------------------------------------------------------
 local Theme = {
     WindowBg  = Color3.fromRGB(16, 17, 21),
@@ -154,11 +154,11 @@ gui.IgnoreGuiInset = true
 gui.DisplayOrder = 120
 gui.Parent = guiParent
 
--- Landscape Window
+-- Centered compact floating window (leaves plenty of Roblox screen visible around it)
 local window = Instance.new("Frame")
 window.AnchorPoint = Vector2.new(0.5, 0.5)
 window.Position = UDim2.new(0.5, 0, 0.5, 0)
-window.Size = UDim2.new(0, 600, 0, 400)
+window.Size = UDim2.new(0, 440, 0, 290)
 window.BackgroundColor3 = Theme.WindowBg
 window.BorderSizePixel = 0
 window.ClipsDescendants = true
@@ -171,23 +171,26 @@ winStroke.Thickness = 1
 -- Draggable re-open pill when minimized
 local reopenBtn = Instance.new("TextButton")
 reopenBtn.AnchorPoint = Vector2.new(0.5, 0)
-reopenBtn.Position = UDim2.new(0.5, 0, 0, 14)
-reopenBtn.Size = UDim2.new(0, 136, 0, 32)
+reopenBtn.Position = UDim2.new(0.5, 0, 0, 12)
+reopenBtn.Size = UDim2.new(0, 126, 0, 28)
 reopenBtn.BackgroundColor3 = Theme.TopbarBg
 reopenBtn.Font = Enum.Font.GothamBold
 reopenBtn.Text = "Mail Splitter"
 reopenBtn.TextColor3 = Theme.TextMain
-reopenBtn.TextSize = 13
+reopenBtn.TextSize = 12
 reopenBtn.Visible = false
 reopenBtn.Parent = gui
-Instance.new("UICorner", reopenBtn).CornerRadius = UDim.new(0, 16)
+Instance.new("UICorner", reopenBtn).CornerRadius = UDim.new(0, 14)
 local reopenStroke = Instance.new("UIStroke", reopenBtn)
 reopenStroke.Color = Theme.Accent
 reopenStroke.Thickness = 1.2
 
 -- Topbar
+local TOPBAR_H = 32
+local FOOTER_H = 56
+
 local topbar = Instance.new("Frame")
-topbar.Size = UDim2.new(1, 0, 0, 40)
+topbar.Size = UDim2.new(1, 0, 0, TOPBAR_H)
 topbar.BackgroundColor3 = Theme.TopbarBg
 topbar.BorderSizePixel = 0
 topbar.Parent = window
@@ -200,32 +203,72 @@ topLine.BorderSizePixel = 0
 topLine.Parent = topbar
 
 local titleLbl = Instance.new("TextLabel")
-titleLbl.Position = UDim2.new(0, 14, 0, 0)
-titleLbl.Size = UDim2.new(0, 220, 1, 0)
+titleLbl.Position = UDim2.new(0, 10, 0, 0)
+titleLbl.Size = UDim2.new(1, -72, 1, 0)
 titleLbl.BackgroundTransparency = 1
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.Text = "PS99 Mail Splitter"
 titleLbl.TextColor3 = Theme.TextMain
-titleLbl.TextSize = 15
+titleLbl.TextSize = 13
+titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 titleLbl.Parent = topbar
 
 local function makeTopBtn(offsetX, label)
     local b = Instance.new("TextButton")
-    b.Position = UDim2.new(1, offsetX, 0.5, -12)
-    b.Size = UDim2.new(0, 24, 0, 24)
+    b.Position = UDim2.new(1, offsetX, 0.5, -10)
+    b.Size = UDim2.new(0, 22, 0, 20)
     b.BackgroundColor3 = Theme.CardBg
     b.Font = Enum.Font.GothamBold
     b.Text = label
     b.TextColor3 = Theme.TextSub
-    b.TextSize = 13
+    b.TextSize = 12
     b.Parent = topbar
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
     return b
 end
 
-local minBtn = makeTopBtn(-62, "-")
-local closeBtn = makeTopBtn(-32, "X")
+local minBtn = makeTopBtn(-52, "-")
+local closeBtn = makeTopBtn(-26, "X")
+
+-- Viewport helpers & clamping
+local function getViewportSize()
+    local abs = gui.AbsoluteSize
+    if abs.X > 0 and abs.Y > 0 then
+        return abs
+    end
+    local cam = Workspace.CurrentCamera
+    if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
+        return cam.ViewportSize
+    end
+    return Vector2.new(800, 600)
+end
+
+local function clampWindowPosition()
+    local vp = getViewportSize()
+    local w = window.AbsoluteSize.X
+    local h = window.AbsoluteSize.Y
+    local maxOffsetX = math.max(0, (vp.X - w) * 0.5 - 4)
+    local maxOffsetY = math.max(0, (vp.Y - h) * 0.5 - 4)
+    local cur = window.Position
+    window.Position = UDim2.new(
+        0.5, math.clamp(cur.X.Offset, -maxOffsetX, maxOffsetX),
+        0.5, math.clamp(cur.Y.Offset, -maxOffsetY, maxOffsetY)
+    )
+end
+
+local function clampPillPosition()
+    local vp = getViewportSize()
+    local pw = reopenBtn.AbsoluteSize.X
+    local ph = reopenBtn.AbsoluteSize.Y
+    local maxOffsetX = math.max(0, (vp.X - pw) * 0.5 - 6)
+    local maxY = math.max(6, vp.Y - ph - 6)
+    local cur = reopenBtn.Position
+    reopenBtn.Position = UDim2.new(
+        0.5, math.clamp(cur.X.Offset, -maxOffsetX, maxOffsetX),
+        0, math.clamp(cur.Y.Offset, 6, maxY)
+    )
+end
 
 -- Dragging for Main Window (Mouse & Touch)
 do
@@ -244,6 +287,7 @@ do
                 startPos.X.Scale, startPos.X.Offset + delta.X,
                 startPos.Y.Scale, startPos.Y.Offset + delta.Y
             )
+            clampWindowPosition()
         end
     end)
     UIS.InputEnded:Connect(function(input)
@@ -279,6 +323,7 @@ do
                     startPos.X.Scale, startPos.X.Offset + delta.X,
                     startPos.Y.Scale, startPos.Y.Offset + delta.Y
                 )
+                clampPillPosition()
             end
         end
     end)
@@ -298,8 +343,8 @@ end
 -- 4. SCROLLABLE BODY + FIXED BOTTOM MAIL FOOTER
 ----------------------------------------------------------------
 local scrollBody = Instance.new("ScrollingFrame")
-scrollBody.Position = UDim2.new(0, 0, 0, 40)
-scrollBody.Size = UDim2.new(1, 0, 1, -112)
+scrollBody.Position = UDim2.new(0, 0, 0, TOPBAR_H)
+scrollBody.Size = UDim2.new(1, 0, 1, -(TOPBAR_H + FOOTER_H))
 scrollBody.BackgroundTransparency = 1
 scrollBody.BorderSizePixel = 0
 scrollBody.ScrollBarThickness = 4
@@ -309,19 +354,19 @@ scrollBody.CanvasSize = UDim2.new(0, 0, 0, 0)
 scrollBody.Parent = window
 
 local bodyPad = Instance.new("UIPadding", scrollBody)
-bodyPad.PaddingTop = UDim.new(0, 12)
-bodyPad.PaddingBottom = UDim.new(0, 14)
-bodyPad.PaddingLeft = UDim.new(0, 16)
-bodyPad.PaddingRight = UDim.new(0, 16)
+bodyPad.PaddingTop = UDim.new(0, 8)
+bodyPad.PaddingBottom = UDim.new(0, 10)
+bodyPad.PaddingLeft = UDim.new(0, 10)
+bodyPad.PaddingRight = UDim.new(0, 10)
 
 local bodyLayout = Instance.new("UIListLayout", scrollBody)
 bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
-bodyLayout.Padding = UDim.new(0, 10)
+bodyLayout.Padding = UDim.new(0, 6)
 
 -- Fixed Footer at the very bottom with MAIL button
 local footer = Instance.new("Frame")
-footer.Position = UDim2.new(0, 0, 1, -72)
-footer.Size = UDim2.new(1, 0, 0, 72)
+footer.Position = UDim2.new(0, 0, 1, -FOOTER_H)
+footer.Size = UDim2.new(1, 0, 0, FOOTER_H)
 footer.BackgroundColor3 = Theme.TopbarBg
 footer.BorderSizePixel = 0
 footer.Parent = window
@@ -333,55 +378,56 @@ footLine.BorderSizePixel = 0
 footLine.Parent = footer
 
 local statusLbl = Instance.new("TextLabel")
-statusLbl.Position = UDim2.new(0, 16, 0, 5)
-statusLbl.Size = UDim2.new(1, -32, 0, 18)
+statusLbl.Position = UDim2.new(0, 10, 0, 3)
+statusLbl.Size = UDim2.new(1, -20, 0, 14)
 statusLbl.BackgroundTransparency = 1
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.Text = "Status: Ready"
 statusLbl.TextColor3 = Theme.TextSub
-statusLbl.TextSize = 12
+statusLbl.TextSize = 10
+statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
 statusLbl.TextXAlignment = Enum.TextXAlignment.Left
 statusLbl.Parent = footer
 
 local mailBtn = Instance.new("TextButton")
-mailBtn.Position = UDim2.new(0, 16, 0, 26)
-mailBtn.Size = UDim2.new(1, -32, 0, 38)
+mailBtn.Position = UDim2.new(0, 10, 0, 20)
+mailBtn.Size = UDim2.new(1, -20, 0, 30)
 mailBtn.BackgroundColor3 = Theme.Accent
 mailBtn.Font = Enum.Font.GothamBold
 mailBtn.Text = "MAIL"
 mailBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-mailBtn.TextSize = 15
+mailBtn.TextSize = 13
 mailBtn.Parent = footer
-Instance.new("UICorner", mailBtn).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", mailBtn).CornerRadius = UDim.new(0, 7)
 
 ----------------------------------------------------------------
 -- 5. USERNAMES SECTION (Input + Right Confirm Button + Column Grid)
 ----------------------------------------------------------------
 local userHeader = Instance.new("TextLabel")
 userHeader.LayoutOrder = 1
-userHeader.Size = UDim2.new(1, 0, 0, 20)
+userHeader.Size = UDim2.new(1, 0, 0, 16)
 userHeader.BackgroundTransparency = 1
 userHeader.Font = Enum.Font.GothamBold
 userHeader.Text = "Usernames"
 userHeader.TextColor3 = Theme.TextMain
-userHeader.TextSize = 15
+userHeader.TextSize = 12
 userHeader.TextXAlignment = Enum.TextXAlignment.Left
 userHeader.Parent = scrollBody
 
 local userInputRow = Instance.new("Frame")
 userInputRow.LayoutOrder = 2
-userInputRow.Size = UDim2.new(1, 0, 0, 38)
+userInputRow.Size = UDim2.new(1, 0, 0, 30)
 userInputRow.BackgroundColor3 = Theme.CardBg
 userInputRow.BorderSizePixel = 0
 userInputRow.Parent = scrollBody
-Instance.new("UICorner", userInputRow).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", userInputRow).CornerRadius = UDim.new(0, 7)
 local uRowStroke = Instance.new("UIStroke", userInputRow)
 uRowStroke.Color = Theme.Border
 uRowStroke.Thickness = 1
 
 local userBox = Instance.new("TextBox")
-userBox.Position = UDim2.new(0, 10, 0, 0)
-userBox.Size = UDim2.new(1, -56, 1, 0)
+userBox.Position = UDim2.new(0, 8, 0, 0)
+userBox.Size = UDim2.new(1, -46, 1, 0)
 userBox.BackgroundTransparency = 1
 userBox.ClearTextOnFocus = false
 userBox.Font = Enum.Font.GothamMedium
@@ -389,22 +435,21 @@ userBox.PlaceholderText = "Enter username..."
 userBox.PlaceholderColor3 = Theme.TextSub
 userBox.Text = ""
 userBox.TextColor3 = Theme.TextMain
-userBox.TextSize = 13
+userBox.TextSize = 12
 userBox.TextXAlignment = Enum.TextXAlignment.Left
 userBox.Parent = userInputRow
 
 local addUserBtn = Instance.new("TextButton")
-addUserBtn.Position = UDim2.new(1, -40, 0.5, -14)
-addUserBtn.Size = UDim2.new(0, 34, 0, 28)
+addUserBtn.Position = UDim2.new(1, -33, 0.5, -11)
+addUserBtn.Size = UDim2.new(0, 28, 0, 22)
 addUserBtn.BackgroundColor3 = Theme.Accent
 addUserBtn.Font = Enum.Font.GothamBold
 addUserBtn.Text = "✓"
 addUserBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-addUserBtn.TextSize = 15
+addUserBtn.TextSize = 13
 addUserBtn.Parent = userInputRow
-Instance.new("UICorner", addUserBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", addUserBtn).CornerRadius = UDim.new(0, 5)
 
--- Multi-column recipient chips below input (click chip to remove)
 local recipientsHolder = Instance.new("Frame")
 recipientsHolder.LayoutOrder = 3
 recipientsHolder.Size = UDim2.new(1, 0, 0, 0)
@@ -414,8 +459,8 @@ recipientsHolder.Parent = scrollBody
 
 local recipientGrid = Instance.new("UIGridLayout", recipientsHolder)
 recipientGrid.SortOrder = Enum.SortOrder.LayoutOrder
-recipientGrid.CellSize = UDim2.new(0.32, 0, 0, 32)
-recipientGrid.CellPadding = UDim2.new(0.02, 0, 0, 6)
+recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
+recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
 
 ----------------------------------------------------------------
 -- 6. INVENTORY SECTION (Search Bar + Item Rows w/ Amount & ALL)
@@ -429,29 +474,29 @@ divider.Parent = scrollBody
 
 local invHeader = Instance.new("TextLabel")
 invHeader.LayoutOrder = 5
-invHeader.Size = UDim2.new(1, 0, 0, 20)
+invHeader.Size = UDim2.new(1, 0, 0, 16)
 invHeader.BackgroundTransparency = 1
 invHeader.Font = Enum.Font.GothamBold
 invHeader.Text = "Inventory"
 invHeader.TextColor3 = Theme.TextMain
-invHeader.TextSize = 15
+invHeader.TextSize = 12
 invHeader.TextXAlignment = Enum.TextXAlignment.Left
 invHeader.Parent = scrollBody
 
 local searchRow = Instance.new("Frame")
 searchRow.LayoutOrder = 6
-searchRow.Size = UDim2.new(1, 0, 0, 38)
+searchRow.Size = UDim2.new(1, 0, 0, 30)
 searchRow.BackgroundColor3 = Theme.CardBg
 searchRow.BorderSizePixel = 0
 searchRow.Parent = scrollBody
-Instance.new("UICorner", searchRow).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", searchRow).CornerRadius = UDim.new(0, 7)
 local sRowStroke = Instance.new("UIStroke", searchRow)
 sRowStroke.Color = Theme.Border
 sRowStroke.Thickness = 1
 
 local searchBox = Instance.new("TextBox")
-searchBox.Position = UDim2.new(0, 10, 0, 0)
-searchBox.Size = UDim2.new(1, -56, 1, 0)
+searchBox.Position = UDim2.new(0, 8, 0, 0)
+searchBox.Size = UDim2.new(1, -46, 1, 0)
 searchBox.BackgroundTransparency = 1
 searchBox.ClearTextOnFocus = false
 searchBox.Font = Enum.Font.GothamMedium
@@ -459,33 +504,33 @@ searchBox.PlaceholderText = "Search item name (e.g. Large Gift Bag, Pinata)..."
 searchBox.PlaceholderColor3 = Theme.TextSub
 searchBox.Text = ""
 searchBox.TextColor3 = Theme.TextMain
-searchBox.TextSize = 13
+searchBox.TextSize = 12
 searchBox.TextXAlignment = Enum.TextXAlignment.Left
 searchBox.Parent = searchRow
 
 local searchBtn = Instance.new("TextButton")
-searchBtn.Position = UDim2.new(1, -40, 0.5, -14)
-searchBtn.Size = UDim2.new(0, 34, 0, 28)
+searchBtn.Position = UDim2.new(1, -33, 0.5, -11)
+searchBtn.Size = UDim2.new(0, 28, 0, 22)
 searchBtn.BackgroundColor3 = Theme.Accent
 searchBtn.Font = Enum.Font.GothamBold
 searchBtn.Text = "🔍"
 searchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-searchBtn.TextSize = 14
+searchBtn.TextSize = 12
 searchBtn.Parent = searchRow
-Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 5)
 
 local hintLbl = Instance.new("TextLabel")
 hintLbl.LayoutOrder = 7
-hintLbl.Size = UDim2.new(1, 0, 0, 16)
+hintLbl.Size = UDim2.new(1, 0, 0, 14)
 hintLbl.BackgroundTransparency = 1
 hintLbl.Font = Enum.Font.Gotham
-hintLbl.Text = "Input ALL to mail all (case-insensitive)  •  Remainder stays in inventory"
+hintLbl.Text = "Input ALL to mail all (case-insensitive) • Remainder stays in inv"
 hintLbl.TextColor3 = Theme.TextSub
-hintLbl.TextSize = 11
+hintLbl.TextSize = 10
+hintLbl.TextTruncate = Enum.TextTruncate.AtEnd
 hintLbl.TextXAlignment = Enum.TextXAlignment.Left
 hintLbl.Parent = scrollBody
 
--- Searched items list below search bar
 local itemsHolder = Instance.new("Frame")
 itemsHolder.LayoutOrder = 8
 itemsHolder.Size = UDim2.new(1, 0, 0, 0)
@@ -495,13 +540,78 @@ itemsHolder.Parent = scrollBody
 
 local itemsLayout = Instance.new("UIListLayout", itemsHolder)
 itemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-itemsLayout.Padding = UDim.new(0, 8)
+itemsLayout.Padding = UDim.new(0, 6)
 
 ----------------------------------------------------------------
--- 7. STATE MANAGEMENT & INTERACTIONS
+-- 7. RESPONSIVE COMPACT SIZING ENGINE
+----------------------------------------------------------------
+local queuedItems = {}
+
+local function applyItemRowResponsiveness(entry, winWidth)
+    local compact = winWidth < 380
+    local boxW = compact and 78 or 104
+    local rightReserved = boxW + 40
+
+    entry.nameLbl.Size = UDim2.new(1, -rightReserved, 0, 15)
+    entry.totalLbl.Size = UDim2.new(1, -rightReserved, 0, 13)
+    entry.splitLbl.Size = UDim2.new(1, -rightReserved, 0, 12)
+
+    entry.amtBox.Position = UDim2.new(1, -(boxW + 32), 0.5, -12)
+    entry.amtBox.Size = UDim2.new(0, boxW, 0, 24)
+    entry.amtBox.TextSize = compact and 10 or 11
+end
+
+local function updateResponsiveLayout()
+    local vp = getViewportSize()
+
+    -- Keep window compact (~68% width, ~64% height, max 460x300) so Roblox stays visible around it
+    local targetW = math.clamp(math.floor(vp.X * 0.68), 235, 460)
+    local targetH = math.clamp(math.floor(vp.Y * 0.64), 195, 300)
+    window.Size = UDim2.new(0, targetW, 0, targetH)
+
+    if targetW >= 420 then
+        recipientGrid.CellSize = UDim2.new(0.32, 0, 0, 26)
+        recipientGrid.CellPadding = UDim2.new(0.02, 0, 0, 5)
+    elseif targetW >= 290 then
+        recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
+        recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
+    else
+        recipientGrid.CellSize = UDim2.new(1, 0, 0, 26)
+        recipientGrid.CellPadding = UDim2.new(0, 0, 0, 5)
+    end
+
+    for _, entry in ipairs(queuedItems) do
+        applyItemRowResponsiveness(entry, targetW)
+    end
+
+    clampWindowPosition()
+    clampPillPosition()
+end
+
+gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateResponsiveLayout)
+
+local camConn
+local function bindCameraViewport()
+    if camConn then camConn:Disconnect() end
+    local cam = Workspace.CurrentCamera
+    if cam then
+        camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveLayout)
+    end
+end
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    bindCameraViewport()
+    updateResponsiveLayout()
+end)
+bindCameraViewport()
+updateResponsiveLayout()
+
+-- Ensure dead-center position on initial execution
+window.Position = UDim2.new(0.5, 0, 0.5, 0)
+
+----------------------------------------------------------------
+-- 8. STATE MANAGEMENT & INTERACTIONS
 ----------------------------------------------------------------
 local recipients = {}
-local queuedItems = {}
 local isMailing = false
 
 local function setStatus(msg, color)
@@ -526,20 +636,20 @@ local function refreshAllSplitPreviews()
         local toMail = resolveMailAmount(entry.amtBox.Text, entry.total)
 
         if userCount == 0 then
-            entry.splitLbl.Text = string.format("To Mail: %s  •  Add usernames above", formatNumber(toMail))
+            entry.splitLbl.Text = string.format("To Mail: %s • Add users above", formatNumber(toMail))
             entry.splitLbl.TextColor3 = Theme.TextSub
         elseif toMail <= 0 then
-            entry.splitLbl.Text = "Enter an amount or ALL"
+            entry.splitLbl.Text = "Enter amount or ALL"
             entry.splitLbl.TextColor3 = Theme.Warning
         else
             local perUser = math.floor(toMail / userCount)
             local kept = entry.total - (perUser * userCount)
             if perUser <= 0 then
-                entry.splitLbl.Text = string.format("Not enough to split across %d users (Kept: %s)", userCount, formatNumber(entry.total))
+                entry.splitLbl.Text = string.format("Too low for %d users (Kept: %s)", userCount, formatNumber(entry.total))
                 entry.splitLbl.TextColor3 = Theme.Danger
             else
                 entry.splitLbl.Text = string.format(
-                    "%d users → %s each  |  Kept in Inv: %s",
+                    "%d users → %s each | Kept: %s",
                     userCount, formatNumber(perUser), formatNumber(kept)
                 )
                 entry.splitLbl.TextColor3 = Theme.Success
@@ -560,12 +670,12 @@ local function rebuildRecipientChips()
         chip.LayoutOrder = idx
         chip.BackgroundColor3 = Theme.ChipBg
         chip.Font = Enum.Font.GothamMedium
-        chip.Text = username .. "   ✕"
+        chip.Text = username .. "  ✕"
         chip.TextColor3 = Theme.TextMain
-        chip.TextSize = 12
+        chip.TextSize = 11
         chip.TextTruncate = Enum.TextTruncate.AtEnd
         chip.Parent = recipientsHolder
-        Instance.new("UICorner", chip).CornerRadius = UDim.new(0, 6)
+        Instance.new("UICorner", chip).CornerRadius = UDim.new(0, 5)
         local cStroke = Instance.new("UIStroke", chip)
         cStroke.Color = Theme.Border
         cStroke.Thickness = 1
@@ -632,53 +742,54 @@ local function addOrUpdateSearchedItem(query)
 
     local row = Instance.new("Frame")
     row.LayoutOrder = #queuedItems + 1
-    row.Size = UDim2.new(1, 0, 0, 56)
+    row.Size = UDim2.new(1, 0, 0, 46)
     row.BackgroundColor3 = Theme.CardBg
     row.BorderSizePixel = 0
     row.Parent = itemsHolder
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
     local rStroke = Instance.new("UIStroke", row)
     rStroke.Color = Theme.Border
     rStroke.Thickness = 1
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Position = UDim2.new(0, 12, 0, 6)
-    nameLbl.Size = UDim2.new(1, -185, 0, 18)
+    nameLbl.Position = UDim2.new(0, 8, 0, 4)
+    nameLbl.Size = UDim2.new(1, -144, 0, 15)
     nameLbl.BackgroundTransparency = 1
     nameLbl.Font = Enum.Font.GothamBold
     nameLbl.Text = found.id
     nameLbl.TextColor3 = Theme.TextMain
-    nameLbl.TextSize = 13
+    nameLbl.TextSize = 12
     nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     nameLbl.TextXAlignment = Enum.TextXAlignment.Left
     nameLbl.Parent = row
 
     local totalLbl = Instance.new("TextLabel")
-    totalLbl.Position = UDim2.new(0, 12, 0, 23)
-    totalLbl.Size = UDim2.new(1, -185, 0, 14)
+    totalLbl.Position = UDim2.new(0, 8, 0, 19)
+    totalLbl.Size = UDim2.new(1, -144, 0, 13)
     totalLbl.BackgroundTransparency = 1
     totalLbl.Font = Enum.Font.GothamMedium
     totalLbl.Text = "In Inv: " .. formatNumber(found.total)
     totalLbl.TextColor3 = Theme.Accent
-    totalLbl.TextSize = 11
+    totalLbl.TextSize = 10
+    totalLbl.TextTruncate = Enum.TextTruncate.AtEnd
     totalLbl.TextXAlignment = Enum.TextXAlignment.Left
     totalLbl.Parent = row
 
     local splitLbl = Instance.new("TextLabel")
-    splitLbl.Position = UDim2.new(0, 12, 0, 38)
-    splitLbl.Size = UDim2.new(1, -185, 0, 14)
+    splitLbl.Position = UDim2.new(0, 8, 0, 31)
+    splitLbl.Size = UDim2.new(1, -144, 0, 12)
     splitLbl.BackgroundTransparency = 1
     splitLbl.Font = Enum.Font.Gotham
     splitLbl.Text = ""
     splitLbl.TextColor3 = Theme.TextSub
-    splitLbl.TextSize = 10
+    splitLbl.TextSize = 9
     splitLbl.TextTruncate = Enum.TextTruncate.AtEnd
     splitLbl.TextXAlignment = Enum.TextXAlignment.Left
     splitLbl.Parent = row
 
     local amtBox = Instance.new("TextBox")
-    amtBox.Position = UDim2.new(1, -162, 0.5, -15)
-    amtBox.Size = UDim2.new(0, 120, 0, 30)
+    amtBox.Position = UDim2.new(1, -136, 0.5, -12)
+    amtBox.Size = UDim2.new(0, 104, 0, 24)
     amtBox.BackgroundColor3 = Theme.InputBg
     amtBox.BorderSizePixel = 0
     amtBox.ClearTextOnFocus = false
@@ -687,34 +798,36 @@ local function addOrUpdateSearchedItem(query)
     amtBox.PlaceholderColor3 = Theme.TextSub
     amtBox.Text = ""
     amtBox.TextColor3 = Theme.TextMain
-    amtBox.TextSize = 12
+    amtBox.TextSize = 11
     amtBox.Parent = row
-    Instance.new("UICorner", amtBox).CornerRadius = UDim.new(0, 6)
+    Instance.new("UICorner", amtBox).CornerRadius = UDim.new(0, 5)
     local aStroke = Instance.new("UIStroke", amtBox)
     aStroke.Color = Theme.Border
     aStroke.Thickness = 1
 
     local removeBtn = Instance.new("TextButton")
-    removeBtn.Position = UDim2.new(1, -34, 0.5, -13)
-    removeBtn.Size = UDim2.new(0, 26, 0, 26)
+    removeBtn.Position = UDim2.new(1, -28, 0.5, -10)
+    removeBtn.Size = UDim2.new(0, 22, 0, 20)
     removeBtn.BackgroundColor3 = Theme.ChipBg
     removeBtn.Font = Enum.Font.GothamBold
     removeBtn.Text = "✕"
     removeBtn.TextColor3 = Theme.Danger
-    removeBtn.TextSize = 12
+    removeBtn.TextSize = 11
     removeBtn.Parent = row
-    Instance.new("UICorner", removeBtn).CornerRadius = UDim.new(0, 6)
+    Instance.new("UICorner", removeBtn).CornerRadius = UDim.new(0, 5)
 
     local entry = {
         id = found.id,
         category = found.category,
         total = found.total,
         rowFrame = row,
+        nameLbl = nameLbl,
         totalLbl = totalLbl,
         splitLbl = splitLbl,
         amtBox = amtBox,
     }
     queuedItems[#queuedItems + 1] = entry
+    applyItemRowResponsiveness(entry, window.AbsoluteSize.X)
 
     amtBox.FocusLost:Connect(function()
         local raw = amtBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
@@ -750,7 +863,7 @@ local function addOrUpdateSearchedItem(query)
 end
 
 ----------------------------------------------------------------
--- 8. MAIL EXECUTION
+-- 9. MAIL EXECUTION
 ----------------------------------------------------------------
 local function executeMail()
     if isMailing then return end
@@ -850,7 +963,7 @@ local function executeMail()
 end
 
 ----------------------------------------------------------------
--- 9. WIRE UP BUTTONS & KEYS
+-- 10. WIRE UP BUTTONS & KEYS
 ----------------------------------------------------------------
 addUserBtn.MouseButton1Click:Connect(function()
     addRecipient(userBox.Text)
@@ -879,6 +992,7 @@ end)
 minBtn.MouseButton1Click:Connect(function()
     window.Visible = false
     reopenBtn.Visible = true
+    clampPillPosition()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
