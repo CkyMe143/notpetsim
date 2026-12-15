@@ -10,8 +10,20 @@ local LocalPlayer = Players.LocalPlayer
 repeat task.wait(0.5) until LocalPlayer
 
 ----------------------------------------------------------------
--- 1. PS99 MODULES
+-- 1. PS99 MODULES & MAIL REMOTE
 ----------------------------------------------------------------
+local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 15)
+if not NetworkFolder then
+    warn("[Mail Splitter] Failed to locate ReplicatedStorage.Network.")
+    return
+end
+
+local MailboxSendRemote = NetworkFolder:FindFirstChild("Mailbox: Send") or NetworkFolder:WaitForChild("Mailbox: Send", 15)
+if not MailboxSendRemote then
+    warn("[Mail Splitter] Failed to locate Mailbox: Send remote.")
+    return
+end
+
 local Library = ReplicatedStorage:WaitForChild("Library", 15)
 local Client = Library and Library:WaitForChild("Client", 15)
 if not Client then
@@ -19,18 +31,17 @@ if not Client then
     return
 end
 
-local Network, Save
+local Save
 for _ = 1, 10 do
     pcall(function()
-        Network = require(Client:WaitForChild("Network", 5))
         Save = require(Client:WaitForChild("Save", 5))
     end)
-    if Network and Save then break end
+    if Save then break end
     task.wait(1)
 end
 
-if not (Network and Save) then
-    warn("[Mail Splitter] Failed to load Network/Save modules.")
+if not Save then
+    warn("[Mail Splitter] Failed to load Save module.")
     return
 end
 
@@ -1117,7 +1128,7 @@ renderMatchingOptions = function(force)
         btn.Size = UDim2.new(1, 0, 0, 25)
         btn.BackgroundColor3 = Theme.ResultBg
         btn.Font = Enum.Font.GothamMedium
-        btn.Text = string.format("  + %s  [%s]  (%s)", match.displayName, match.category, formatNumber(match.total))
+        btn.Text = string.format("  + %s  [%s] (%s)", match.displayName, match.category, formatNumber(match.total))
         btn.TextColor3 = Theme.TextMain
         btn.TextSize = 11
         btn.TextTruncate = Enum.TextTruncate.AtEnd
@@ -1168,6 +1179,8 @@ local function executeMail()
 
     local totalPackagesSent = 0
     local failedPackages = 0
+    local lastFailReason = nil
+    local sendRemote = NetworkFolder:FindFirstChild("Mailbox: Send") or MailboxSendRemote
 
     for _, entry in ipairs(queuedItems) do
         local stacks, liveTotal = getLiveStacks(entry.category, entry.id, entry.tier)
@@ -1194,17 +1207,26 @@ local function executeMail()
                     if needed <= 0 then break end
                     if stack.amt > 0 then
                         local chunk = math.min(needed, stack.amt)
-                        local ok, sent, err = pcall(Network.Invoke, "Mailbox: Send", username, "", entry.category, stack.uid, chunk)
+                        local payload = {
+                            [1] = username,
+                            [2] = "",
+                            [3] = entry.category,
+                            [4] = stack.uid,
+                            [5] = chunk,
+                        }
+                        local ok, sent, err = pcall(function()
+                            return sendRemote:InvokeServer(unpack(payload))
+                        end)
+
                         if ok and sent then
                             stack.amt -= chunk
                             needed -= chunk
+                            task.wait(0.5)
                         else
                             userOk = false
-                            warn(string.format("[Mail Splitter] Failed sending %s to %s: %s", entry.displayName, username, tostring(err or sent)))
+                            lastFailReason = tostring(err or sent or "Rejected by server")
+                            warn(string.format("[Mail Splitter] Failed sending %s to %s: %s", entry.displayName, username, lastFailReason))
                             break
-                        end
-                        if needed > 0 then
-                            task.wait(1.5)
                         end
                     end
                 end
@@ -1216,7 +1238,7 @@ local function executeMail()
                 end
 
                 if idx < #recipients then
-                    task.wait(1.5)
+                    task.wait(0.5)
                 end
             end
         end
@@ -1238,7 +1260,7 @@ local function executeMail()
         )
     else
         setStatus(
-            string.format("Done: %d sent, %d failed (check F9 console).", totalPackagesSent, failedPackages),
+            string.format("Sent %d, Failed %d (%s)", totalPackagesSent, failedPackages, lastFailReason or "Unknown"),
             Theme.Danger
         )
     end
