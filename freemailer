@@ -1,0 +1,886 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+repeat task.wait(0.5) until LocalPlayer
+
+----------------------------------------------------------------
+-- 1. PS99 MODULES
+----------------------------------------------------------------
+local Library = ReplicatedStorage:WaitForChild("Library", 15)
+local Client = Library and Library:WaitForChild("Client", 15)
+if not Client then
+    warn("[Mail Splitter] Failed to locate Client Library.")
+    return
+end
+
+local Network, Save
+for _ = 1, 10 do
+    pcall(function()
+        Network = require(Client:WaitForChild("Network", 5))
+        Save = require(Client:WaitForChild("Save", 5))
+    end)
+    if Network and Save then break end
+    task.wait(1)
+end
+
+if not (Network and Save) then
+    warn("[Mail Splitter] Failed to load Network/Save modules.")
+    return
+end
+
+----------------------------------------------------------------
+-- 2. HELPERS & INVENTORY SEARCH
+----------------------------------------------------------------
+local SEARCH_CATEGORIES = {
+    "Misc", "Consumables", "Currency", "Fruit", "Potion",
+    "Enchant", "Charm", "Flag", "Seed", "Lootbox"
+}
+
+local function formatNumber(n)
+    local formatted = tostring(math.floor(n or 0))
+    while true do
+        local k
+        formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return formatted
+end
+
+local function normalizeText(str)
+    return tostring(str or "")
+        :gsub("^%s+", "")
+        :gsub("%s+$", "")
+        :gsub("ñ", "n")
+        :gsub("Ñ", "n")
+        :lower()
+end
+
+-- Finds an item in Save.Get().Inventory by exact or partial name (case-insensitive)
+local function searchInventoryItem(query)
+    local needle = normalizeText(query)
+    if needle == "" then return nil end
+
+    local ok, data = pcall(Save.Get)
+    local inv = ok and type(data) == "table" and data.Inventory
+    if type(inv) ~= "table" then return nil end
+
+    local matchedId, matchedCat
+    local bestScore = 999
+
+    for _, catName in ipairs(SEARCH_CATEGORIES) do
+        local cat = inv[catName]
+        if type(cat) == "table" then
+            for _, item in pairs(cat) do
+                if type(item) == "table" and item.id then
+                    local rawId = tostring(item.id)
+                    local normId = normalizeText(rawId)
+                    local score
+                    if normId == needle then
+                        score = 1
+                    elseif normId:sub(1, #needle) == needle then
+                        score = 2
+                    elseif normId:find(needle, 1, true) then
+                        score = 3
+                    end
+                    if score and score < bestScore then
+                        bestScore = score
+                        matchedId = rawId
+                        matchedCat = catName
+                    end
+                end
+            end
+        end
+    end
+
+    if not matchedId then return nil end
+
+    local stacks = {}
+    local total = 0
+    local catTable = inv[matchedCat]
+    if type(catTable) == "table" then
+        for uid, item in pairs(catTable) do
+            if type(item) == "table" and tostring(item.id) == matchedId then
+                local amt = tonumber(item._am) or 1
+                if amt > 0 then
+                    total += amt
+                    stacks[#stacks + 1] = { uid = uid, amt = amt }
+                end
+            end
+        end
+    end
+
+    table.sort(stacks, function(a, b) return a.amt > b.amt end)
+    return {
+        id = matchedId,
+        category = matchedCat,
+        total = total,
+        stacks = stacks,
+    }
+end
+
+----------------------------------------------------------------
+-- 3. THEME & LANDSCAPE WINDOW
+----------------------------------------------------------------
+local Theme = {
+    WindowBg  = Color3.fromRGB(16, 17, 21),
+    TopbarBg  = Color3.fromRGB(20, 22, 27),
+    CardBg    = Color3.fromRGB(25, 28, 35),
+    ChipBg    = Color3.fromRGB(32, 37, 47),
+    InputBg   = Color3.fromRGB(18, 20, 25),
+    Border    = Color3.fromRGB(44, 49, 60),
+    Accent    = Color3.fromRGB(59, 130, 246),
+    Success   = Color3.fromRGB(52, 211, 153),
+    Warning   = Color3.fromRGB(251, 191, 36),
+    Danger    = Color3.fromRGB(248, 113, 113),
+    TextMain  = Color3.fromRGB(238, 241, 246),
+    TextSub   = Color3.fromRGB(145, 153, 168),
+}
+
+local UI_NAME = "PS99_MailSplitter_UI"
+local guiParent = (gethui and gethui()) or CoreGui or LocalPlayer:WaitForChild("PlayerGui")
+if guiParent:FindFirstChild(UI_NAME) then
+    guiParent[UI_NAME]:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = UI_NAME
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 120
+gui.Parent = guiParent
+
+-- Landscape Window
+local window = Instance.new("Frame")
+window.AnchorPoint = Vector2.new(0.5, 0.5)
+window.Position = UDim2.new(0.5, 0, 0.5, 0)
+window.Size = UDim2.new(0, 600, 0, 400)
+window.BackgroundColor3 = Theme.WindowBg
+window.BorderSizePixel = 0
+window.ClipsDescendants = true
+window.Parent = gui
+Instance.new("UICorner", window).CornerRadius = UDim.new(0, 10)
+local winStroke = Instance.new("UIStroke", window)
+winStroke.Color = Theme.Border
+winStroke.Thickness = 1
+
+-- Draggable re-open pill when minimized
+local reopenBtn = Instance.new("TextButton")
+reopenBtn.AnchorPoint = Vector2.new(0.5, 0)
+reopenBtn.Position = UDim2.new(0.5, 0, 0, 14)
+reopenBtn.Size = UDim2.new(0, 136, 0, 32)
+reopenBtn.BackgroundColor3 = Theme.TopbarBg
+reopenBtn.Font = Enum.Font.GothamBold
+reopenBtn.Text = "Mail Splitter"
+reopenBtn.TextColor3 = Theme.TextMain
+reopenBtn.TextSize = 13
+reopenBtn.Visible = false
+reopenBtn.Parent = gui
+Instance.new("UICorner", reopenBtn).CornerRadius = UDim.new(0, 16)
+local reopenStroke = Instance.new("UIStroke", reopenBtn)
+reopenStroke.Color = Theme.Accent
+reopenStroke.Thickness = 1.2
+
+-- Topbar
+local topbar = Instance.new("Frame")
+topbar.Size = UDim2.new(1, 0, 0, 40)
+topbar.BackgroundColor3 = Theme.TopbarBg
+topbar.BorderSizePixel = 0
+topbar.Parent = window
+
+local topLine = Instance.new("Frame")
+topLine.Position = UDim2.new(0, 0, 1, -1)
+topLine.Size = UDim2.new(1, 0, 0, 1)
+topLine.BackgroundColor3 = Theme.Border
+topLine.BorderSizePixel = 0
+topLine.Parent = topbar
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Position = UDim2.new(0, 14, 0, 0)
+titleLbl.Size = UDim2.new(0, 220, 1, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.Text = "PS99 Mail Splitter"
+titleLbl.TextColor3 = Theme.TextMain
+titleLbl.TextSize = 15
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = topbar
+
+local function makeTopBtn(offsetX, label)
+    local b = Instance.new("TextButton")
+    b.Position = UDim2.new(1, offsetX, 0.5, -12)
+    b.Size = UDim2.new(0, 24, 0, 24)
+    b.BackgroundColor3 = Theme.CardBg
+    b.Font = Enum.Font.GothamBold
+    b.Text = label
+    b.TextColor3 = Theme.TextSub
+    b.TextSize = 13
+    b.Parent = topbar
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    return b
+end
+
+local minBtn = makeTopBtn(-62, "-")
+local closeBtn = makeTopBtn(-32, "X")
+
+-- Dragging for Main Window (Mouse & Touch)
+do
+    local dragging, dragStart, startPos
+    topbar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = window.Position
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            window.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+    UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+-- Dragging + Tap-to-Reopen for Minimized Pill (Mouse & Touch)
+do
+    local activeInput = nil
+    local moved = false
+    local dragStart, startPos
+
+    reopenBtn.InputBegan:Connect(function(input)
+        if not activeInput and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            activeInput = input
+            moved = false
+            dragStart = input.Position
+            startPos = reopenBtn.Position
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if activeInput and (input == activeInput or input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            if delta.Magnitude > 6 then
+                moved = true
+            end
+            if moved then
+                reopenBtn.Position = UDim2.new(
+                    startPos.X.Scale, startPos.X.Offset + delta.X,
+                    startPos.Y.Scale, startPos.Y.Offset + delta.Y
+                )
+            end
+        end
+    end)
+
+    UIS.InputEnded:Connect(function(input)
+        if input == activeInput then
+            activeInput = nil
+            if not moved then
+                reopenBtn.Visible = false
+                window.Visible = true
+            end
+        end
+    end)
+end
+
+----------------------------------------------------------------
+-- 4. SCROLLABLE BODY + FIXED BOTTOM MAIL FOOTER
+----------------------------------------------------------------
+local scrollBody = Instance.new("ScrollingFrame")
+scrollBody.Position = UDim2.new(0, 0, 0, 40)
+scrollBody.Size = UDim2.new(1, 0, 1, -112)
+scrollBody.BackgroundTransparency = 1
+scrollBody.BorderSizePixel = 0
+scrollBody.ScrollBarThickness = 4
+scrollBody.ScrollBarImageColor3 = Theme.Accent
+scrollBody.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scrollBody.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollBody.Parent = window
+
+local bodyPad = Instance.new("UIPadding", scrollBody)
+bodyPad.PaddingTop = UDim.new(0, 12)
+bodyPad.PaddingBottom = UDim.new(0, 14)
+bodyPad.PaddingLeft = UDim.new(0, 16)
+bodyPad.PaddingRight = UDim.new(0, 16)
+
+local bodyLayout = Instance.new("UIListLayout", scrollBody)
+bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+bodyLayout.Padding = UDim.new(0, 10)
+
+-- Fixed Footer at the very bottom with MAIL button
+local footer = Instance.new("Frame")
+footer.Position = UDim2.new(0, 0, 1, -72)
+footer.Size = UDim2.new(1, 0, 0, 72)
+footer.BackgroundColor3 = Theme.TopbarBg
+footer.BorderSizePixel = 0
+footer.Parent = window
+
+local footLine = Instance.new("Frame")
+footLine.Size = UDim2.new(1, 0, 0, 1)
+footLine.BackgroundColor3 = Theme.Border
+footLine.BorderSizePixel = 0
+footLine.Parent = footer
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Position = UDim2.new(0, 16, 0, 5)
+statusLbl.Size = UDim2.new(1, -32, 0, 18)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Font = Enum.Font.GothamMedium
+statusLbl.Text = "Status: Ready"
+statusLbl.TextColor3 = Theme.TextSub
+statusLbl.TextSize = 12
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Parent = footer
+
+local mailBtn = Instance.new("TextButton")
+mailBtn.Position = UDim2.new(0, 16, 0, 26)
+mailBtn.Size = UDim2.new(1, -32, 0, 38)
+mailBtn.BackgroundColor3 = Theme.Accent
+mailBtn.Font = Enum.Font.GothamBold
+mailBtn.Text = "MAIL"
+mailBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+mailBtn.TextSize = 15
+mailBtn.Parent = footer
+Instance.new("UICorner", mailBtn).CornerRadius = UDim.new(0, 8)
+
+----------------------------------------------------------------
+-- 5. USERNAMES SECTION (Input + Right Confirm Button + Column Grid)
+----------------------------------------------------------------
+local userHeader = Instance.new("TextLabel")
+userHeader.LayoutOrder = 1
+userHeader.Size = UDim2.new(1, 0, 0, 20)
+userHeader.BackgroundTransparency = 1
+userHeader.Font = Enum.Font.GothamBold
+userHeader.Text = "Usernames"
+userHeader.TextColor3 = Theme.TextMain
+userHeader.TextSize = 15
+userHeader.TextXAlignment = Enum.TextXAlignment.Left
+userHeader.Parent = scrollBody
+
+local userInputRow = Instance.new("Frame")
+userInputRow.LayoutOrder = 2
+userInputRow.Size = UDim2.new(1, 0, 0, 38)
+userInputRow.BackgroundColor3 = Theme.CardBg
+userInputRow.BorderSizePixel = 0
+userInputRow.Parent = scrollBody
+Instance.new("UICorner", userInputRow).CornerRadius = UDim.new(0, 8)
+local uRowStroke = Instance.new("UIStroke", userInputRow)
+uRowStroke.Color = Theme.Border
+uRowStroke.Thickness = 1
+
+local userBox = Instance.new("TextBox")
+userBox.Position = UDim2.new(0, 10, 0, 0)
+userBox.Size = UDim2.new(1, -56, 1, 0)
+userBox.BackgroundTransparency = 1
+userBox.ClearTextOnFocus = false
+userBox.Font = Enum.Font.GothamMedium
+userBox.PlaceholderText = "Enter username..."
+userBox.PlaceholderColor3 = Theme.TextSub
+userBox.Text = ""
+userBox.TextColor3 = Theme.TextMain
+userBox.TextSize = 13
+userBox.TextXAlignment = Enum.TextXAlignment.Left
+userBox.Parent = userInputRow
+
+local addUserBtn = Instance.new("TextButton")
+addUserBtn.Position = UDim2.new(1, -40, 0.5, -14)
+addUserBtn.Size = UDim2.new(0, 34, 0, 28)
+addUserBtn.BackgroundColor3 = Theme.Accent
+addUserBtn.Font = Enum.Font.GothamBold
+addUserBtn.Text = "✓"
+addUserBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+addUserBtn.TextSize = 15
+addUserBtn.Parent = userInputRow
+Instance.new("UICorner", addUserBtn).CornerRadius = UDim.new(0, 6)
+
+-- Multi-column recipient chips below input (click chip to remove)
+local recipientsHolder = Instance.new("Frame")
+recipientsHolder.LayoutOrder = 3
+recipientsHolder.Size = UDim2.new(1, 0, 0, 0)
+recipientsHolder.AutomaticSize = Enum.AutomaticSize.Y
+recipientsHolder.BackgroundTransparency = 1
+recipientsHolder.Parent = scrollBody
+
+local recipientGrid = Instance.new("UIGridLayout", recipientsHolder)
+recipientGrid.SortOrder = Enum.SortOrder.LayoutOrder
+recipientGrid.CellSize = UDim2.new(0.32, 0, 0, 32)
+recipientGrid.CellPadding = UDim2.new(0.02, 0, 0, 6)
+
+----------------------------------------------------------------
+-- 6. INVENTORY SECTION (Search Bar + Item Rows w/ Amount & ALL)
+----------------------------------------------------------------
+local divider = Instance.new("Frame")
+divider.LayoutOrder = 4
+divider.Size = UDim2.new(1, 0, 0, 1)
+divider.BackgroundColor3 = Theme.Border
+divider.BorderSizePixel = 0
+divider.Parent = scrollBody
+
+local invHeader = Instance.new("TextLabel")
+invHeader.LayoutOrder = 5
+invHeader.Size = UDim2.new(1, 0, 0, 20)
+invHeader.BackgroundTransparency = 1
+invHeader.Font = Enum.Font.GothamBold
+invHeader.Text = "Inventory"
+invHeader.TextColor3 = Theme.TextMain
+invHeader.TextSize = 15
+invHeader.TextXAlignment = Enum.TextXAlignment.Left
+invHeader.Parent = scrollBody
+
+local searchRow = Instance.new("Frame")
+searchRow.LayoutOrder = 6
+searchRow.Size = UDim2.new(1, 0, 0, 38)
+searchRow.BackgroundColor3 = Theme.CardBg
+searchRow.BorderSizePixel = 0
+searchRow.Parent = scrollBody
+Instance.new("UICorner", searchRow).CornerRadius = UDim.new(0, 8)
+local sRowStroke = Instance.new("UIStroke", searchRow)
+sRowStroke.Color = Theme.Border
+sRowStroke.Thickness = 1
+
+local searchBox = Instance.new("TextBox")
+searchBox.Position = UDim2.new(0, 10, 0, 0)
+searchBox.Size = UDim2.new(1, -56, 1, 0)
+searchBox.BackgroundTransparency = 1
+searchBox.ClearTextOnFocus = false
+searchBox.Font = Enum.Font.GothamMedium
+searchBox.PlaceholderText = "Search item name (e.g. Large Gift Bag, Pinata)..."
+searchBox.PlaceholderColor3 = Theme.TextSub
+searchBox.Text = ""
+searchBox.TextColor3 = Theme.TextMain
+searchBox.TextSize = 13
+searchBox.TextXAlignment = Enum.TextXAlignment.Left
+searchBox.Parent = searchRow
+
+local searchBtn = Instance.new("TextButton")
+searchBtn.Position = UDim2.new(1, -40, 0.5, -14)
+searchBtn.Size = UDim2.new(0, 34, 0, 28)
+searchBtn.BackgroundColor3 = Theme.Accent
+searchBtn.Font = Enum.Font.GothamBold
+searchBtn.Text = "🔍"
+searchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+searchBtn.TextSize = 14
+searchBtn.Parent = searchRow
+Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 6)
+
+local hintLbl = Instance.new("TextLabel")
+hintLbl.LayoutOrder = 7
+hintLbl.Size = UDim2.new(1, 0, 0, 16)
+hintLbl.BackgroundTransparency = 1
+hintLbl.Font = Enum.Font.Gotham
+hintLbl.Text = "Input ALL to mail all (case-insensitive)  •  Remainder stays in inventory"
+hintLbl.TextColor3 = Theme.TextSub
+hintLbl.TextSize = 11
+hintLbl.TextXAlignment = Enum.TextXAlignment.Left
+hintLbl.Parent = scrollBody
+
+-- Searched items list below search bar
+local itemsHolder = Instance.new("Frame")
+itemsHolder.LayoutOrder = 8
+itemsHolder.Size = UDim2.new(1, 0, 0, 0)
+itemsHolder.AutomaticSize = Enum.AutomaticSize.Y
+itemsHolder.BackgroundTransparency = 1
+itemsHolder.Parent = scrollBody
+
+local itemsLayout = Instance.new("UIListLayout", itemsHolder)
+itemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+itemsLayout.Padding = UDim.new(0, 8)
+
+----------------------------------------------------------------
+-- 7. STATE MANAGEMENT & INTERACTIONS
+----------------------------------------------------------------
+local recipients = {}
+local queuedItems = {}
+local isMailing = false
+
+local function setStatus(msg, color)
+    statusLbl.Text = "Status: " .. msg
+    statusLbl.TextColor3 = color or Theme.TextSub
+end
+
+local function resolveMailAmount(rawText, totalInInv)
+    local trimmed = tostring(rawText or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed:lower() == "all" then
+        return totalInInv
+    end
+    local num = math.floor(tonumber(trimmed) or 0)
+    if num <= 0 then return 0 end
+    return math.min(num, totalInInv)
+end
+
+local function refreshAllSplitPreviews()
+    local userCount = #recipients
+    for _, entry in ipairs(queuedItems) do
+        entry.totalLbl.Text = "In Inv: " .. formatNumber(entry.total)
+        local toMail = resolveMailAmount(entry.amtBox.Text, entry.total)
+
+        if userCount == 0 then
+            entry.splitLbl.Text = string.format("To Mail: %s  •  Add usernames above", formatNumber(toMail))
+            entry.splitLbl.TextColor3 = Theme.TextSub
+        elseif toMail <= 0 then
+            entry.splitLbl.Text = "Enter an amount or ALL"
+            entry.splitLbl.TextColor3 = Theme.Warning
+        else
+            local perUser = math.floor(toMail / userCount)
+            local kept = entry.total - (perUser * userCount)
+            if perUser <= 0 then
+                entry.splitLbl.Text = string.format("Not enough to split across %d users (Kept: %s)", userCount, formatNumber(entry.total))
+                entry.splitLbl.TextColor3 = Theme.Danger
+            else
+                entry.splitLbl.Text = string.format(
+                    "%d users → %s each  |  Kept in Inv: %s",
+                    userCount, formatNumber(perUser), formatNumber(kept)
+                )
+                entry.splitLbl.TextColor3 = Theme.Success
+            end
+        end
+    end
+end
+
+local function rebuildRecipientChips()
+    for _, child in ipairs(recipientsHolder:GetChildren()) do
+        if child:IsA("GuiObject") then
+            child:Destroy()
+        end
+    end
+
+    for idx, username in ipairs(recipients) do
+        local chip = Instance.new("TextButton")
+        chip.LayoutOrder = idx
+        chip.BackgroundColor3 = Theme.ChipBg
+        chip.Font = Enum.Font.GothamMedium
+        chip.Text = username .. "   ✕"
+        chip.TextColor3 = Theme.TextMain
+        chip.TextSize = 12
+        chip.TextTruncate = Enum.TextTruncate.AtEnd
+        chip.Parent = recipientsHolder
+        Instance.new("UICorner", chip).CornerRadius = UDim.new(0, 6)
+        local cStroke = Instance.new("UIStroke", chip)
+        cStroke.Color = Theme.Border
+        cStroke.Thickness = 1
+
+        chip.MouseButton1Click:Connect(function()
+            if isMailing then return end
+            table.remove(recipients, idx)
+            rebuildRecipientChips()
+            refreshAllSplitPreviews()
+            setStatus("Removed " .. username, Theme.TextSub)
+        end)
+    end
+
+    refreshAllSplitPreviews()
+end
+
+local function addRecipient(rawName)
+    if isMailing then return end
+    local clean = tostring(rawName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if clean == "" then return end
+
+    local key = clean:lower()
+    if key == LocalPlayer.Name:lower() then
+        setStatus("Cannot add your own username.", Theme.Warning)
+        return
+    end
+
+    for _, existing in ipairs(recipients) do
+        if existing:lower() == key then
+            setStatus(clean .. " is already in the list.", Theme.Warning)
+            userBox.Text = ""
+            return
+        end
+    end
+
+    recipients[#recipients + 1] = clean
+    userBox.Text = ""
+    rebuildRecipientChips()
+    setStatus("Added recipient: " .. clean, Theme.Success)
+end
+
+local function addOrUpdateSearchedItem(query)
+    if isMailing then return end
+    local found = searchInventoryItem(query)
+    if not found then
+        setStatus("Item not found in inventory: " .. tostring(query), Theme.Danger)
+        return
+    end
+    if found.total <= 0 then
+        setStatus("You have 0x " .. found.id .. " in inventory.", Theme.Warning)
+        return
+    end
+
+    searchBox.Text = ""
+
+    for _, existing in ipairs(queuedItems) do
+        if existing.id == found.id and existing.category == found.category then
+            existing.total = found.total
+            refreshAllSplitPreviews()
+            setStatus("Updated " .. found.id .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
+            return
+        end
+    end
+
+    local row = Instance.new("Frame")
+    row.LayoutOrder = #queuedItems + 1
+    row.Size = UDim2.new(1, 0, 0, 56)
+    row.BackgroundColor3 = Theme.CardBg
+    row.BorderSizePixel = 0
+    row.Parent = itemsHolder
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+    local rStroke = Instance.new("UIStroke", row)
+    rStroke.Color = Theme.Border
+    rStroke.Thickness = 1
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Position = UDim2.new(0, 12, 0, 6)
+    nameLbl.Size = UDim2.new(1, -185, 0, 18)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.Text = found.id
+    nameLbl.TextColor3 = Theme.TextMain
+    nameLbl.TextSize = 13
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.Parent = row
+
+    local totalLbl = Instance.new("TextLabel")
+    totalLbl.Position = UDim2.new(0, 12, 0, 23)
+    totalLbl.Size = UDim2.new(1, -185, 0, 14)
+    totalLbl.BackgroundTransparency = 1
+    totalLbl.Font = Enum.Font.GothamMedium
+    totalLbl.Text = "In Inv: " .. formatNumber(found.total)
+    totalLbl.TextColor3 = Theme.Accent
+    totalLbl.TextSize = 11
+    totalLbl.TextXAlignment = Enum.TextXAlignment.Left
+    totalLbl.Parent = row
+
+    local splitLbl = Instance.new("TextLabel")
+    splitLbl.Position = UDim2.new(0, 12, 0, 38)
+    splitLbl.Size = UDim2.new(1, -185, 0, 14)
+    splitLbl.BackgroundTransparency = 1
+    splitLbl.Font = Enum.Font.Gotham
+    splitLbl.Text = ""
+    splitLbl.TextColor3 = Theme.TextSub
+    splitLbl.TextSize = 10
+    splitLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    splitLbl.TextXAlignment = Enum.TextXAlignment.Left
+    splitLbl.Parent = row
+
+    local amtBox = Instance.new("TextBox")
+    amtBox.Position = UDim2.new(1, -162, 0.5, -15)
+    amtBox.Size = UDim2.new(0, 120, 0, 30)
+    amtBox.BackgroundColor3 = Theme.InputBg
+    amtBox.BorderSizePixel = 0
+    amtBox.ClearTextOnFocus = false
+    amtBox.Font = Enum.Font.GothamBold
+    amtBox.PlaceholderText = "Amount / ALL"
+    amtBox.PlaceholderColor3 = Theme.TextSub
+    amtBox.Text = ""
+    amtBox.TextColor3 = Theme.TextMain
+    amtBox.TextSize = 12
+    amtBox.Parent = row
+    Instance.new("UICorner", amtBox).CornerRadius = UDim.new(0, 6)
+    local aStroke = Instance.new("UIStroke", amtBox)
+    aStroke.Color = Theme.Border
+    aStroke.Thickness = 1
+
+    local removeBtn = Instance.new("TextButton")
+    removeBtn.Position = UDim2.new(1, -34, 0.5, -13)
+    removeBtn.Size = UDim2.new(0, 26, 0, 26)
+    removeBtn.BackgroundColor3 = Theme.ChipBg
+    removeBtn.Font = Enum.Font.GothamBold
+    removeBtn.Text = "✕"
+    removeBtn.TextColor3 = Theme.Danger
+    removeBtn.TextSize = 12
+    removeBtn.Parent = row
+    Instance.new("UICorner", removeBtn).CornerRadius = UDim.new(0, 6)
+
+    local entry = {
+        id = found.id,
+        category = found.category,
+        total = found.total,
+        rowFrame = row,
+        totalLbl = totalLbl,
+        splitLbl = splitLbl,
+        amtBox = amtBox,
+    }
+    queuedItems[#queuedItems + 1] = entry
+
+    amtBox.FocusLost:Connect(function()
+        local raw = amtBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+        if raw:lower() == "all" then
+            amtBox.Text = tostring(entry.total)
+        elseif raw ~= "" then
+            local n = math.floor(tonumber(raw) or 0)
+            if n > entry.total then
+                amtBox.Text = tostring(entry.total)
+            elseif n > 0 then
+                amtBox.Text = tostring(n)
+            end
+        end
+        refreshAllSplitPreviews()
+    end)
+
+    amtBox:GetPropertyChangedSignal("Text"):Connect(refreshAllSplitPreviews)
+
+    removeBtn.MouseButton1Click:Connect(function()
+        if isMailing then return end
+        for i, item in ipairs(queuedItems) do
+            if item == entry then
+                table.remove(queuedItems, i)
+                break
+            end
+        end
+        row:Destroy()
+        refreshAllSplitPreviews()
+    end)
+
+    refreshAllSplitPreviews()
+    setStatus("Added " .. found.id .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
+end
+
+----------------------------------------------------------------
+-- 8. MAIL EXECUTION
+----------------------------------------------------------------
+local function executeMail()
+    if isMailing then return end
+
+    if #recipients == 0 then
+        setStatus("Add at least 1 recipient username first.", Theme.Danger)
+        return
+    end
+    if #queuedItems == 0 then
+        setStatus("Search and add at least 1 item to mail.", Theme.Danger)
+        return
+    end
+
+    isMailing = true
+    mailBtn.Text = "MAILING..."
+    mailBtn.BackgroundColor3 = Theme.ChipBg
+
+    local totalPackagesSent = 0
+    local failedPackages = 0
+
+    for _, entry in ipairs(queuedItems) do
+        local fresh = searchInventoryItem(entry.id)
+        local liveTotal = fresh and fresh.total or 0
+        entry.total = liveTotal
+
+        if entry.amtBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):lower() == "all" then
+            entry.amtBox.Text = tostring(liveTotal)
+        end
+
+        local requestedTotal = resolveMailAmount(entry.amtBox.Text, liveTotal)
+        local perUser = math.floor(requestedTotal / #recipients)
+
+        if perUser > 0 and fresh then
+            for idx, username in ipairs(recipients) do
+                local needed = perUser
+                local userOk = true
+
+                setStatus(
+                    string.format("Mailing %s %s to %s (%d/%d)...", formatNumber(perUser), entry.id, username, idx, #recipients),
+                    Theme.Warning
+                )
+
+                for _, stack in ipairs(fresh.stacks) do
+                    if needed <= 0 then break end
+                    if stack.amt > 0 then
+                        local chunk = math.min(needed, stack.amt)
+                        local ok, sent, err = pcall(Network.Invoke, "Mailbox: Send", username, "", entry.category, stack.uid, chunk)
+                        if ok and sent then
+                            stack.amt -= chunk
+                            needed -= chunk
+                        else
+                            userOk = false
+                            warn(string.format("[Mail Splitter] Failed sending %s to %s: %s", entry.id, username, tostring(err or sent)))
+                            break
+                        end
+                        if needed > 0 then
+                            task.wait(1.5)
+                        end
+                    end
+                end
+
+                if userOk and needed == 0 then
+                    totalPackagesSent += 1
+                else
+                    failedPackages += 1
+                end
+
+                if idx < #recipients then
+                    task.wait(1.5)
+                end
+            end
+        end
+
+        local after = searchInventoryItem(entry.id)
+        entry.total = after and after.total or 0
+    end
+
+    refreshAllSplitPreviews()
+
+    if totalPackagesSent == 0 and failedPackages == 0 then
+        setStatus("Nothing mailed — check item amounts or recipient count.", Theme.Warning)
+    elseif failedPackages == 0 then
+        setStatus(
+            string.format("Success! Mailed %d deliveries equally across %d users.", totalPackagesSent, #recipients),
+            Theme.Success
+        )
+    else
+        setStatus(
+            string.format("Done: %d sent, %d failed (check F9 console).", totalPackagesSent, failedPackages),
+            Theme.Danger
+        )
+    end
+
+    isMailing = false
+    mailBtn.Text = "MAIL"
+    mailBtn.BackgroundColor3 = Theme.Accent
+end
+
+----------------------------------------------------------------
+-- 9. WIRE UP BUTTONS & KEYS
+----------------------------------------------------------------
+addUserBtn.MouseButton1Click:Connect(function()
+    addRecipient(userBox.Text)
+end)
+
+userBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        addRecipient(userBox.Text)
+    end
+end)
+
+searchBtn.MouseButton1Click:Connect(function()
+    addOrUpdateSearchedItem(searchBox.Text)
+end)
+
+searchBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        addOrUpdateSearchedItem(searchBox.Text)
+    end
+end)
+
+mailBtn.MouseButton1Click:Connect(function()
+    task.spawn(executeMail)
+end)
+
+minBtn.MouseButton1Click:Connect(function()
+    window.Visible = false
+    reopenBtn.Visible = true
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+    gui:Destroy()
+end)
