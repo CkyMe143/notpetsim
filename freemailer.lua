@@ -35,8 +35,10 @@ if not (Network and Save) then
 end
 
 ----------------------------------------------------------------
--- 2. HELPERS & FULL-INVENTORY SEARCH
+-- 2. HELPERS & INVENTORY ID CACHE
 ----------------------------------------------------------------
+local cachedInventory = {} -- Pre-scanned list of { id, displayName, tier, category, total, normId, compactId }
+
 local function formatNumber(n)
     local formatted = tostring(math.floor(n or 0))
     while true do
@@ -56,7 +58,34 @@ local function normalizeText(str)
         :lower()
 end
 
-local function getInventory()
+local function getSearchNeedles(rawQuery)
+    local base = normalizeText(rawQuery)
+    if base == "" then return {} end
+
+    local needles = { base }
+    local seen = { [base] = true }
+
+    local function addNeedle(s)
+        if #s >= 2 and not seen[s] then
+            seen[s] = true
+            needles[#needles + 1] = s
+        end
+    end
+
+    if base:sub(-3) == "ies" and #base > 4 then
+        addNeedle(base:sub(1, -4) .. "y")
+    end
+    if base:sub(-2) == "es" and #base > 3 then
+        addNeedle(base:sub(1, -3))
+    end
+    if base:sub(-1) == "s" and #base > 2 then
+        addNeedle(base:sub(1, -2))
+    end
+
+    return needles
+end
+
+local function getInventoryTable()
     local ok, data = pcall(Save.Get)
     if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then
         ok, data = pcall(Save.Get, LocalPlayer)
@@ -67,8 +96,113 @@ local function getInventory()
     return nil
 end
 
-local function getStacksForItem(category, itemId, tier)
-    local inv = getInventory()
+-- Scans the entire inventory on execution (and on refresh) and saves all item IDs + totals
+local function scanAndCacheInventory()
+    local inv = getInventoryTable()
+    if not inv then
+        return false, 0
+    end
+
+    local grouped = {}
+
+    for catName, cat in pairs(inv) do
+        if type(cat) == "table" then
+            for _, item in pairs(cat) do
+                if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
+                    local amt = tonumber(item._am) or 1
+                    if amt > 0 then
+                        local rawId = item.id
+                        local tier = tonumber(item.tn)
+                        local displayName = tier and (rawId .. " (T" .. tostring(tier) .. ")") or rawId
+                        local key = catName .. "\0" .. rawId .. "\0" .. tostring(tier or "")
+
+                        local entry = grouped[key]
+                        if not entry then
+                            local normDisp = normalizeText(displayName)
+                            entry = {
+                                id = rawId,
+                                displayName = displayName,
+                                tier = tier,
+                                category = catName,
+                                total = 0,
+                                normId = normDisp,
+                                compactId = normDisp:gsub("%s+", ""),
+                            }
+                            grouped[key] = entry
+                        end
+                        entry.total += amt
+                    end
+                end
+            end
+        end
+    end
+
+    local list = {}
+    for _, entry in pairs(grouped) do
+        list[#list + 1] = entry
+    end
+
+    table.sort(list, function(a, b)
+        if a.total ~= b.total then return a.total > b.total end
+        return a.displayName < b.displayName
+    end)
+
+    cachedInventory = list
+    return true, #list
+end
+
+-- Filters the pre-saved cachedInventory based on what the user is typing
+local function filterCachedOptions(query, maxResults)
+    local needles = getSearchNeedles(query)
+    if #needles == 0 then
+        local top = {}
+        local limit = math.min(#cachedInventory, maxResults or 8)
+        for i = 1, limit do
+            top[i] = cachedInventory[i]
+        end
+        return top
+    end
+
+    local scored = {}
+    for _, item in ipairs(cachedInventory) do
+        local bestScore
+        for _, needle in ipairs(needles) do
+            local needleCompact = needle:gsub("%s+", "")
+            local s
+            if item.normId == needle or item.compactId == needleCompact then
+                s = 1
+            elseif item.normId:sub(1, #needle) == needle or item.compactId:sub(1, #needleCompact) == needleCompact then
+                s = 2
+            elseif item.normId:find(needle, 1, true) or item.compactId:find(needleCompact, 1, true) then
+                s = 3
+            end
+            if s and (not bestScore or s < bestScore) then
+                bestScore = s
+            end
+        end
+
+        if bestScore then
+            scored[#scored + 1] = { item = item, score = bestScore }
+        end
+    end
+
+    table.sort(scored, function(a, b)
+        if a.score ~= b.score then return a.score < b.score end
+        if a.item.total ~= b.item.total then return a.item.total > b.item.total end
+        return a.item.displayName < b.item.displayName
+    end)
+
+    local results = {}
+    local limit = math.min(#scored, maxResults or 10)
+    for i = 1, limit do
+        results[i] = scored[i].item
+    end
+    return results
+end
+
+-- Live stack lookup right when MAIL is pressed
+local function getLiveStacks(category, itemId, tier)
+    local inv = getInventoryTable()
     local cat = inv and inv[category]
     if type(cat) ~= "table" then return {}, 0 end
 
@@ -76,8 +210,7 @@ local function getStacksForItem(category, itemId, tier)
     local total = 0
     for uid, item in pairs(cat) do
         if type(item) == "table" and tostring(item.id) == itemId then
-            local itemTier = tonumber(item.tn)
-            if itemTier == tier then
+            if tonumber(item.tn) == tier then
                 local amt = tonumber(item._am) or 1
                 if amt > 0 then
                     total += amt
@@ -89,85 +222,6 @@ local function getStacksForItem(category, itemId, tier)
 
     table.sort(stacks, function(a, b) return a.amt > b.amt end)
     return stacks, total
-end
-
-local function searchInventoryItems(query, maxResults)
-    local needle = normalizeText(query)
-    if needle == "" then return {}, true end
-
-    local inv = getInventory()
-    if not inv then return {}, false end
-
-    local needleCompact = needle:gsub("%s+", "")
-    local grouped = {}
-
-    for catName, cat in pairs(inv) do
-        if type(cat) == "table" then
-            for uid, item in pairs(cat) do
-                if type(item) == "table" and item.id then
-                    local rawId = tostring(item.id)
-                    local tier = tonumber(item.tn)
-                    local displayName = tier and (rawId .. " (T" .. tostring(tier) .. ")") or rawId
-                    local normId = normalizeText(rawId)
-                    local compactId = normId:gsub("%s+", "")
-                    local normDisp = normalizeText(displayName)
-                    local score
-
-                    if normId == needle or compactId == needleCompact or normDisp == needle then
-                        score = 1
-                    elseif normId:sub(1, #needle) == needle or compactId:sub(1, #needleCompact) == needleCompact then
-                        score = 2
-                    elseif normId:find(needle, 1, true) or compactId:find(needleCompact, 1, true) or normDisp:find(needle, 1, true) then
-                        score = 3
-                    end
-
-                    if score then
-                        local amt = tonumber(item._am) or 1
-                        if amt > 0 then
-                            local key = catName .. "\0" .. rawId .. "\0" .. tostring(tier or "")
-                            local entry = grouped[key]
-                            if not entry then
-                                entry = {
-                                    id = rawId,
-                                    displayName = displayName,
-                                    tier = tier,
-                                    category = catName,
-                                    total = 0,
-                                    score = score,
-                                    stacks = {},
-                                }
-                                grouped[key] = entry
-                            end
-                            entry.total += amt
-                            entry.stacks[#entry.stacks + 1] = { uid = uid, amt = amt }
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local results = {}
-    for _, entry in pairs(grouped) do
-        table.sort(entry.stacks, function(a, b) return a.amt > b.amt end)
-        results[#results + 1] = entry
-    end
-
-    table.sort(results, function(a, b)
-        if a.score ~= b.score then return a.score < b.score end
-        if a.total ~= b.total then return a.total > b.total end
-        return a.displayName < b.displayName
-    end)
-
-    if maxResults and #results > maxResults then
-        local trimmed = {}
-        for i = 1, maxResults do
-            trimmed[i] = results[i]
-        end
-        return trimmed, true
-    end
-
-    return results, true
 end
 
 ----------------------------------------------------------------
@@ -409,9 +463,8 @@ local bodyLayout = Instance.new("UIListLayout", scrollBody)
 bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
 bodyLayout.Padding = UDim.new(0, 6)
 
--- Direct height calculation so CanvasSize updates immediately without layout lag
 local function syncCanvasSize()
-    local totalH = 18 -- top + bottom padding
+    local totalH = 18
     local visibleCount = 0
     for _, child in ipairs(scrollBody:GetChildren()) do
         if child:IsA("GuiObject") and child.Visible then
@@ -455,7 +508,7 @@ statusLbl.Position = UDim2.new(0, 10, 0, 3)
 statusLbl.Size = UDim2.new(1, -20, 0, 14)
 statusLbl.BackgroundTransparency = 1
 statusLbl.Font = Enum.Font.GothamMedium
-statusLbl.Text = "Status: Ready"
+statusLbl.Text = "Status: Scanning inventory..."
 statusLbl.TextColor3 = Theme.TextSub
 statusLbl.TextSize = 10
 statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
@@ -537,7 +590,7 @@ recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
 recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
 
 ----------------------------------------------------------------
--- 6. INVENTORY SECTION (Live Search + Find Button + Item Rows)
+-- 6. INVENTORY SECTION (Cached ID Autocomplete + Queued Items)
 ----------------------------------------------------------------
 local divider = Instance.new("Frame")
 divider.LayoutOrder = 4
@@ -570,11 +623,11 @@ sRowStroke.Thickness = 1
 
 local searchBox = Instance.new("TextBox")
 searchBox.Position = UDim2.new(0, 8, 0, 0)
-searchBox.Size = UDim2.new(1, -58, 1, 0)
+searchBox.Size = UDim2.new(1, -86, 1, 0)
 searchBox.BackgroundTransparency = 1
 searchBox.ClearTextOnFocus = false
 searchBox.Font = Enum.Font.GothamMedium
-searchBox.PlaceholderText = "Type item name (e.g. Pineapple, Large Gift Bag)..."
+searchBox.PlaceholderText = "Type to filter scanned IDs..."
 searchBox.PlaceholderColor3 = Theme.TextSub
 searchBox.Text = ""
 searchBox.TextColor3 = Theme.TextMain
@@ -582,18 +635,31 @@ searchBox.TextSize = 12
 searchBox.TextXAlignment = Enum.TextXAlignment.Left
 searchBox.Parent = searchRow
 
+local rescanBtn = Instance.new("TextButton")
+rescanBtn.Position = UDim2.new(1, -74, 0.5, -11)
+rescanBtn.Size = UDim2.new(0, 24, 0, 22)
+rescanBtn.BackgroundColor3 = Theme.ChipBg
+rescanBtn.Font = Enum.Font.GothamBold
+rescanBtn.Text = "↻"
+rescanBtn.TextColor3 = Theme.TextMain
+rescanBtn.TextSize = 13
+rescanBtn.ZIndex = 2
+rescanBtn.Parent = searchRow
+Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 5)
+
 local searchBtn = Instance.new("TextButton")
 searchBtn.Position = UDim2.new(1, -46, 0.5, -11)
 searchBtn.Size = UDim2.new(0, 40, 0, 22)
 searchBtn.BackgroundColor3 = Theme.Accent
 searchBtn.Font = Enum.Font.GothamBold
-searchBtn.Text = "Find"
+searchBtn.Text = "Add"
 searchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 searchBtn.TextSize = 11
 searchBtn.ZIndex = 2
 searchBtn.Parent = searchRow
 Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 5)
 
+-- Matching options container directly below search bar
 local resultsHolder = Instance.new("Frame")
 resultsHolder.LayoutOrder = 7
 resultsHolder.Size = UDim2.new(1, 0, 0, 0)
@@ -851,19 +917,23 @@ local function clearSearchResults()
             child:Destroy()
         end
     end
-    syncResultsHeight(0, 26)
+    syncResultsHeight(0, 25)
 end
+
+local renderMatchingOptions
+local lastRenderedQuery = nil
 
 local function addQueuedItem(found)
     if isMailing or not found then return end
 
     searchBox.Text = ""
-    clearSearchResults()
+    lastRenderedQuery = nil
 
     for _, existing in ipairs(queuedItems) do
         if existing.id == found.id and existing.category == found.category and existing.tier == found.tier then
             existing.total = found.total
             refreshAllSplitPreviews()
+            renderMatchingOptions(true)
             setStatus("Updated " .. found.displayName .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
             scrollToBottom()
             return
@@ -989,32 +1059,30 @@ local function addQueuedItem(found)
         row:Destroy()
         syncItemsHeight()
         refreshAllSplitPreviews()
+        renderMatchingOptions(true)
     end)
 
     syncItemsHeight()
     refreshAllSplitPreviews()
+    renderMatchingOptions(true)
     setStatus("Added " .. found.displayName .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
     scrollToBottom()
 end
 
-local function updateLiveSearchResults()
+renderMatchingOptions = function(force)
+    local rawText = searchBox.Text
+    if not force and rawText == lastRenderedQuery then return end
+    lastRenderedQuery = rawText
+
     clearSearchResults()
-    local q = searchBox.Text
-    if normalizeText(q) == "" then return end
 
-    local matches, invOk = searchInventoryItems(q, 6)
-    if not invOk then
-        setStatus("Could not read Save.Get().Inventory", Theme.Danger)
-        return
-    end
-
-    if #matches == 0 then
+    if #cachedInventory == 0 then
         local emptyLbl = Instance.new("TextLabel")
         emptyLbl.LayoutOrder = 1
         emptyLbl.Size = UDim2.new(1, 0, 0, 22)
         emptyLbl.BackgroundColor3 = Theme.ResultBg
         emptyLbl.Font = Enum.Font.Gotham
-        emptyLbl.Text = "  No matching items in inventory"
+        emptyLbl.Text = "  No cached inventory IDs (tap ↻ to rescan)"
         emptyLbl.TextColor3 = Theme.TextSub
         emptyLbl.TextSize = 11
         emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -1024,10 +1092,29 @@ local function updateLiveSearchResults()
         return
     end
 
-    for idx, match in ipairs(matches) do
+    local isEmptyQuery = normalizeText(rawText) == ""
+    local options = filterCachedOptions(rawText, isEmptyQuery and 6 or 10)
+
+    if #options == 0 then
+        local emptyLbl = Instance.new("TextLabel")
+        emptyLbl.LayoutOrder = 1
+        emptyLbl.Size = UDim2.new(1, 0, 0, 22)
+        emptyLbl.BackgroundColor3 = Theme.ResultBg
+        emptyLbl.Font = Enum.Font.Gotham
+        emptyLbl.Text = "  No matching IDs for \"" .. rawText .. "\""
+        emptyLbl.TextColor3 = Theme.TextSub
+        emptyLbl.TextSize = 11
+        emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
+        emptyLbl.Parent = resultsHolder
+        Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
+        syncResultsHeight(1, 22)
+        return
+    end
+
+    for idx, match in ipairs(options) do
         local btn = Instance.new("TextButton")
         btn.LayoutOrder = idx
-        btn.Size = UDim2.new(1, 0, 0, 26)
+        btn.Size = UDim2.new(1, 0, 0, 25)
         btn.BackgroundColor3 = Theme.ResultBg
         btn.Font = Enum.Font.GothamMedium
         btn.Text = string.format("  + %s  [%s]  (%s)", match.displayName, match.category, formatNumber(match.total))
@@ -1039,7 +1126,7 @@ local function updateLiveSearchResults()
         Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
         local stroke = Instance.new("UIStroke", btn)
         stroke.Color = Theme.Accent
-        stroke.Transparency = 0.55
+        stroke.Transparency = 0.6
         stroke.Thickness = 1
 
         btn.Activated:Connect(function()
@@ -1047,24 +1134,17 @@ local function updateLiveSearchResults()
         end)
     end
 
-    syncResultsHeight(#matches, 26)
+    syncResultsHeight(#options, 25)
 end
 
-local function submitSearchQuery(query)
+local function addTopFilteredMatch()
     if isMailing then return end
-    if normalizeText(query) == "" then return end
-
-    local matches, invOk = searchInventoryItems(query, 1)
-    if not invOk then
-        setStatus("Could not read Save.Get().Inventory", Theme.Danger)
+    local options = filterCachedOptions(searchBox.Text, 1)
+    if #options == 0 then
+        setStatus("No matching item ID in cache.", Theme.Danger)
         return
     end
-    if #matches == 0 then
-        setStatus("Item not found in inventory: " .. tostring(query), Theme.Danger)
-        return
-    end
-
-    addQueuedItem(matches[1])
+    addQueuedItem(options[1])
 end
 
 ----------------------------------------------------------------
@@ -1078,7 +1158,7 @@ local function executeMail()
         return
     end
     if #queuedItems == 0 then
-        setStatus("Search and add at least 1 item to mail.", Theme.Danger)
+        setStatus("Select at least 1 item to mail.", Theme.Danger)
         return
     end
 
@@ -1090,7 +1170,7 @@ local function executeMail()
     local failedPackages = 0
 
     for _, entry in ipairs(queuedItems) do
-        local stacks, liveTotal = getStacksForItem(entry.category, entry.id, entry.tier)
+        local stacks, liveTotal = getLiveStacks(entry.category, entry.id, entry.tier)
         entry.total = liveTotal
 
         if entry.amtBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):lower() == "all" then
@@ -1141,11 +1221,13 @@ local function executeMail()
             end
         end
 
-        local _, afterTotal = getStacksForItem(entry.category, entry.id, entry.tier)
+        local _, afterTotal = getLiveStacks(entry.category, entry.id, entry.tier)
         entry.total = afterTotal
     end
 
+    scanAndCacheInventory()
     refreshAllSplitPreviews()
+    renderMatchingOptions(true)
 
     if totalPackagesSent == 0 and failedPackages == 0 then
         setStatus("Nothing mailed - check item amounts or recipient count.", Theme.Warning)
@@ -1167,7 +1249,7 @@ local function executeMail()
 end
 
 ----------------------------------------------------------------
--- 10. WIRE UP BUTTONS & KEYS
+-- 10. WIRE UP BUTTONS, LIVE TYPING & INITIAL SCAN
 ----------------------------------------------------------------
 addUserBtn.Activated:Connect(function()
     addRecipient(userBox.Text)
@@ -1179,17 +1261,37 @@ userBox.FocusLost:Connect(function(enterPressed)
     end
 end)
 
-searchBox:GetPropertyChangedSignal("Text"):Connect(updateLiveSearchResults)
-
-searchBtn.Activated:Connect(function()
-    submitSearchQuery(searchBox.Text)
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    renderMatchingOptions(false)
 end)
 
-searchBox.FocusLost:Connect(function(enterPressed)
-    if enterPressed then
-        submitSearchQuery(searchBox.Text)
+-- Fires when mobile/cloud-phone keyboard closes even if enterPressed is false
+searchBox.FocusLost:Connect(function()
+    renderMatchingOptions(true)
+end)
+
+-- Fast polling while typing so mobile/emulator keyboards update options live
+task.spawn(function()
+    while gui.Parent do
+        if searchBox:IsFocused() then
+            renderMatchingOptions(false)
+        end
+        task.wait(0.15)
     end
 end)
+
+rescanBtn.Activated:Connect(function()
+    if isMailing then return end
+    local ok, count = scanAndCacheInventory()
+    renderMatchingOptions(true)
+    if ok then
+        setStatus(string.format("Rescanned %d unique item IDs.", count), Theme.Success)
+    else
+        setStatus("Could not read Save.Get().Inventory", Theme.Danger)
+    end
+end)
+
+searchBtn.Activated:Connect(addTopFilteredMatch)
 
 mailBtn.Activated:Connect(function()
     task.spawn(executeMail)
@@ -1203,4 +1305,21 @@ end)
 
 closeBtn.Activated:Connect(function()
     gui:Destroy()
+end)
+
+-- Initial inventory ID scan on execution
+task.spawn(function()
+    local ok, count = false, 0
+    for _ = 1, 5 do
+        ok, count = scanAndCacheInventory()
+        if ok and count > 0 then break end
+        task.wait(0.5)
+    end
+
+    renderMatchingOptions(true)
+    if ok then
+        setStatus(string.format("Scanned %d unique item IDs.", count), Theme.Success)
+    else
+        setStatus("Failed to read Save.Get().Inventory", Theme.Danger)
+    end
 end)
