@@ -67,6 +67,16 @@ local function isExcludedCategory(catName)
     return EXCLUDED_CATEGORIES[catName] == true or tostring(catName):lower() == "currency"
 end
 
+local function connectTap(btn, callback)
+    local lastFire = 0
+    btn.Activated:Connect(function()
+        local now = os.clock()
+        if now - lastFire < 0.15 then return end
+        lastFire = now
+        callback()
+    end)
+end
+
 local function formatNumber(n)
     local formatted = tostring(math.floor(n or 0))
     while true do
@@ -278,7 +288,7 @@ local function getLiveItemStacks(category, itemId, tier)
     return stacks, total
 end
 
--- Detects current booth slot usage, slot cap, listed quantities, and active listing IDs
+-- Detects current booth slot usage, slot cap, listed quantities (via _uid), and active listing IDs
 local function getBoothStatus()
     local usedSlots = 0
     local maxSlots = DEFAULT_MAX_SLOTS
@@ -287,35 +297,43 @@ local function getBoothStatus()
     local seenListing = {}
     local detected = false
 
+    local function extractItemUidAndAmt(listing)
+        local itemObj = listing.Item
+        local itemUid
+        local itemAmt
+
+        if type(itemObj) == "table" then
+            itemUid = itemObj._uid or itemObj.uid or itemObj.UID
+            if not itemUid and type(itemObj.GetUID) == "function" then
+                pcall(function() itemUid = itemObj:GetUID() end)
+            end
+
+            if type(itemObj._data) == "table" and tonumber(itemObj._data._am) then
+                itemAmt = tonumber(itemObj._data._am)
+            elseif tonumber(itemObj._am) then
+                itemAmt = tonumber(itemObj._am)
+            elseif type(itemObj.GetAmount) == "function" then
+                pcall(function() itemAmt = tonumber(itemObj:GetAmount()) end)
+            end
+        end
+
+        itemUid = itemUid or listing._uid or listing.UID or listing.uid
+        itemAmt = itemAmt or tonumber(listing.Amount) or tonumber(listing._am) or 1
+        return itemUid and tostring(itemUid) or nil, itemAmt
+    end
+
     local function recordListing(k, listing)
         usedSlots += 1
-        local itemUid = listing.UID or listing.uid
-            or (type(listing.Item) == "table" and (listing.Item.uid or listing.Item.UID))
-            or (type(k) == "string" and k or nil)
+        local itemUid, amt = extractItemUidAndAmt(listing)
 
-        local removeId = (type(k) == "string" and k ~= "" and k)
-            or tostring(listing.UID or listing.uid or (type(listing.Item) == "table" and (listing.Item.uid or listing.Item.UID)) or "")
-
+        local removeId = (k ~= nil and tostring(k) ~= "" and tostring(k)) or itemUid or ""
         if removeId ~= "" and not seenListing[removeId] then
             seenListing[removeId] = true
             activeListingIds[#activeListingIds + 1] = removeId
         end
 
-        local amt = 1
-        if type(listing.Item) == "table" then
-            if type(listing.Item._data) == "table" and tonumber(listing.Item._data._am) then
-                amt = tonumber(listing.Item._data._am)
-            elseif tonumber(listing.Item._am) then
-                amt = tonumber(listing.Item._am)
-            end
-        elseif tonumber(listing.Amount) then
-            amt = tonumber(listing.Amount)
-        elseif tonumber(listing._am) then
-            amt = tonumber(listing._am)
-        end
-
-        if itemUid then
-            listedByUid[tostring(itemUid)] = (listedByUid[tostring(itemUid)] or 0) + amt
+        if itemUid and itemUid ~= "" then
+            listedByUid[itemUid] = (listedByUid[itemUid] or 0) + amt
         end
     end
 
@@ -323,7 +341,13 @@ local function getBoothStatus()
         pcall(function()
             local state
             if type(BoothCmds.GetState) == "function" then
-                state = BoothCmds.GetState(LocalPlayer) or BoothCmds.GetState()
+                state = BoothCmds.GetState(LocalPlayer)
+                if type(state) ~= "table" or not (state.Listings or state.Items) then
+                    local allStates = BoothCmds.GetState()
+                    if type(allStates) == "table" then
+                        state = allStates[LocalPlayer] or allStates[tostring(LocalPlayer.UserId)] or allStates
+                    end
+                end
             elseif type(BoothCmds.GetPlayerState) == "function" then
                 state = BoothCmds.GetPlayerState(LocalPlayer)
             end
@@ -348,11 +372,9 @@ local function getBoothStatus()
         end)
 
         pcall(function()
-            if type(BoothCmds.GetMaxSlots) == "function" then
-                local cap = tonumber(BoothCmds.GetMaxSlots(LocalPlayer) or BoothCmds.GetMaxSlots())
-                if cap and cap > 0 then maxSlots = cap end
-            elseif type(BoothCmds.GetMaxListings) == "function" then
-                local cap = tonumber(BoothCmds.GetMaxListings(LocalPlayer) or BoothCmds.GetMaxListings())
+            local capFn = BoothCmds.GetMaxListings or BoothCmds.ComputeMaxListings or BoothCmds.GetMaxSlots
+            if type(capFn) == "function" then
+                local cap = tonumber(capFn(LocalPlayer) or capFn())
                 if cap and cap > 0 then maxSlots = cap end
             end
         end)
@@ -367,7 +389,7 @@ local function getBoothStatus()
                     if tonumber(b.MaxSlots) then maxSlots = tonumber(b.MaxSlots) end
                     local list = b.Listings or b
                     for k, listing in pairs(list) do
-                        if type(listing) == "table" and (listing.uid or listing.UID or listing.id or listing.DiamondCost) then
+                        if type(listing) == "table" and (listing._uid or listing.uid or listing.UID or listing.id or listing.DiamondCost) then
                             recordListing(k, listing)
                         end
                     end
@@ -415,7 +437,7 @@ gui.DisplayOrder = 120
 gui.Parent = guiParent
 
 local TOPBAR_H = 32
-local FOOTER_H = 60
+local FOOTER_H = 62
 local currentWinWidth = 450
 
 local window = Instance.new("Frame")
@@ -687,18 +709,18 @@ footLine.Parent = footer
 
 local statusLbl = Instance.new("TextLabel")
 statusLbl.Position = UDim2.new(0, 10, 0, 3)
-statusLbl.Size = UDim2.new(1, -20, 0, 14)
+statusLbl.Size = UDim2.new(1, -20, 0, 15)
 statusLbl.BackgroundTransparency = 1
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.Text = "Status: Scanning inventory..."
 statusLbl.TextColor3 = Theme.TextSub
-statusLbl.TextSize = 10
+statusLbl.TextSize = 11
 statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
 statusLbl.TextXAlignment = Enum.TextXAlignment.Left
 statusLbl.Parent = footer
 
 local masterCard = Instance.new("Frame")
-masterCard.Position = UDim2.new(0, 10, 0, 20)
+masterCard.Position = UDim2.new(0, 10, 0, 21)
 masterCard.Size = UDim2.new(1, -20, 0, 32)
 masterCard.BackgroundColor3 = Theme.CardBg
 masterCard.BorderSizePixel = 0
@@ -1145,6 +1167,11 @@ local function addQueuedItem(found)
     pStroke.Color = Theme.Border
     pStroke.Thickness = 1
 
+    priceBox:GetPropertyChangedSignal("Text"):Connect(function()
+        local p = parsePrice(priceBox.Text)
+        pStroke.Color = p > 0 and Theme.Success or Theme.Border
+    end)
+
     local includeSwitch, setIncludeSwitchVisual = createToggleSwitch(row, 36, 18, true, Theme.SwitchOn)
     includeSwitch.Position = UDim2.new(1, -66, 0.5, -9)
 
@@ -1178,7 +1205,7 @@ local function addQueuedItem(found)
     queuedItems[#queuedItems + 1] = entry
     applyItemRowResponsiveness(entry, currentWinWidth)
 
-    includeSwitch.Activated:Connect(function()
+    connectTap(includeSwitch, function()
         entry.enabled = not entry.enabled
         setIncludeSwitchVisual(entry.enabled)
         rStroke.Color = entry.enabled and Theme.Border or Color3.fromRGB(32, 35, 44)
@@ -1189,7 +1216,7 @@ local function addQueuedItem(found)
         )
     end)
 
-    upBtn.Activated:Connect(function()
+    connectTap(upBtn, function()
         for i, item in ipairs(queuedItems) do
             if item == entry and i > 1 then
                 queuedItems[i], queuedItems[i - 1] = queuedItems[i - 1], queuedItems[i]
@@ -1199,7 +1226,7 @@ local function addQueuedItem(found)
         end
     end)
 
-    downBtn.Activated:Connect(function()
+    connectTap(downBtn, function()
         for i, item in ipairs(queuedItems) do
             if item == entry and i < #queuedItems then
                 queuedItems[i], queuedItems[i + 1] = queuedItems[i + 1], queuedItems[i]
@@ -1209,7 +1236,7 @@ local function addQueuedItem(found)
         end
     end)
 
-    removeBtn.Activated:Connect(function()
+    connectTap(removeBtn, function()
         for i, item in ipairs(queuedItems) do
             if item == entry then
                 table.remove(queuedItems, i)
@@ -1289,7 +1316,7 @@ renderMatchingOptions = function(force)
         stroke.Transparency = 0.6
         stroke.Thickness = 1
 
-        btn.Activated:Connect(function()
+        connectTap(btn, function()
             addQueuedItem(match)
         end)
     end
@@ -1335,17 +1362,19 @@ local function waitWithCancel(seconds)
     return isAutoListing and gui.Parent ~= nil
 end
 
-local function findNextChunkForEntry(entry, listedByUid)
+local function findNextChunkForEntry(entry, listedByUid, failedUids)
     local stacks, liveTotal = getLiveItemStacks(entry.category, entry.id, entry.tier)
     entry.total = liveTotal
     entry.uids = stacks
 
     for _, stack in ipairs(stacks) do
-        local alreadyListed = listedByUid[stack.uid] or 0
-        local available = stack.amt - alreadyListed
-        if available > 0 then
-            local chunk = math.min(available, MAX_PER_SLOT)
-            return stack.uid, chunk
+        if not failedUids[stack.uid] then
+            local alreadyListed = listedByUid[stack.uid] or 0
+            local available = stack.amt - alreadyListed
+            if available > 0 then
+                local chunk = math.min(available, MAX_PER_SLOT)
+                return stack.uid, chunk
+            end
         end
     end
 
@@ -1372,7 +1401,7 @@ local function runAutoListLoop()
         refreshQueueOrderVisuals()
 
         if #activeEntries == 0 then
-            setStatus("Turn ON at least 1 item & set a valid price...", Theme.Warning)
+            setStatus("Turn ON at least 1 item & set a valid price (> 0)...", Theme.Warning)
             if not waitWithCancel(LIST_DELAY_SECONDS) then break end
             continue
         end
@@ -1383,11 +1412,12 @@ local function runAutoListLoop()
             continue
         end
 
+        local failedUids = {}
         local chosenItem, chosenPrice, chosenUid, chosenAmt
 
         if isPriorityMode then
             for _, candidate in ipairs(activeEntries) do
-                local uid, chunk = findNextChunkForEntry(candidate.entry, listedByUid)
+                local uid, chunk = findNextChunkForEntry(candidate.entry, listedByUid, failedUids)
                 if uid and chunk > 0 then
                     chosenItem = candidate.entry
                     chosenPrice = candidate.price
@@ -1403,7 +1433,7 @@ local function runAutoListLoop()
             for offset = 0, count - 1 do
                 local idx = ((roundRobinIndex - 1 + offset) % count) + 1
                 local candidate = activeEntries[idx]
-                local uid, chunk = findNextChunkForEntry(candidate.entry, listedByUid)
+                local uid, chunk = findNextChunkForEntry(candidate.entry, listedByUid, failedUids)
                 if uid and chunk > 0 then
                     chosenItem = candidate.entry
                     chosenPrice = candidate.price
@@ -1428,8 +1458,13 @@ local function runAutoListLoop()
             Theme.Warning
         )
 
-        local ok, result, err = pcall(function()
-            return CreateListingRemote:InvokeServer(chosenUid, chosenPrice, chosenAmt)
+        -- Exact Cobalt remote call: game:GetService("ReplicatedStorage").Network.Booths_CreateListing:InvokeServer(uid, price, amount)
+        local ok, result, serverMsg = pcall(function()
+            return game:GetService("ReplicatedStorage").Network.Booths_CreateListing:InvokeServer(
+                tostring(chosenUid),
+                tonumber(chosenPrice),
+                tonumber(chosenAmt)
+            )
         end)
 
         if ok and result ~= false then
@@ -1442,8 +1477,12 @@ local function runAutoListLoop()
                 Theme.Success
             )
         else
-            warn(string.format("[Booth Auto-Lister] Booths_CreateListing failed for %s (%s): %s", chosenItem.displayName, chosenUid, tostring(err or result)))
-            setStatus("Listing rejected (booth full or cooldown) • Retrying in 5s...", Theme.Danger)
+            local reason = tostring(serverMsg or result or "Unknown error")
+            warn(string.format(
+                "[Booth Auto-Lister] Booths_CreateListing failed | UID=%s | Price=%s | Amt=%s | Reason=%s",
+                tostring(chosenUid), tostring(chosenPrice), tostring(chosenAmt), reason
+            ))
+            setStatus("Rejected: " .. reason .. " • Retrying in 5s...", Theme.Danger)
         end
 
         if not waitWithCancel(LIST_DELAY_SECONDS) then break end
@@ -1518,7 +1557,7 @@ end
 ----------------------------------------------------------------
 -- 9. WIRE UP SWITCHES, SEARCH & INITIAL SCAN
 ----------------------------------------------------------------
-modeSwitchBtn.Activated:Connect(function()
+connectTap(modeSwitchBtn, function()
     isPriorityMode = not isPriorityMode
     setModeSwitchVisual(isPriorityMode)
     if isPriorityMode then
@@ -1530,7 +1569,7 @@ modeSwitchBtn.Activated:Connect(function()
     end
 end)
 
-masterSwitchBtn.Activated:Connect(function()
+connectTap(masterSwitchBtn, function()
     local nextState = not isAutoListing
     setAutoListState(nextState)
     if nextState then
@@ -1540,7 +1579,7 @@ masterSwitchBtn.Activated:Connect(function()
     end
 end)
 
-clearBoothBtn.Activated:Connect(function()
+connectTap(clearBoothBtn, function()
     task.spawn(clearAllBoothListings)
 end)
 
@@ -1561,7 +1600,7 @@ task.spawn(function()
     end
 end)
 
-rescanBtn.Activated:Connect(function()
+connectTap(rescanBtn, function()
     local ok, count = scanAndCacheInventory()
     pruneZeroInventoryItems()
     local used, maxSlots = getBoothStatus()
@@ -1574,15 +1613,15 @@ rescanBtn.Activated:Connect(function()
     end
 end)
 
-searchBtn.Activated:Connect(addTopFilteredMatch)
+connectTap(searchBtn, addTopFilteredMatch)
 
-minBtn.Activated:Connect(function()
+connectTap(minBtn, function()
     window.Visible = false
     reopenBtn.Visible = true
     clampPillPosition()
 end)
 
-closeBtn.Activated:Connect(function()
+connectTap(closeBtn, function()
     isAutoListing = false
     gui:Destroy()
 end)
