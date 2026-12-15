@@ -67,8 +67,7 @@ local function getInventory()
     return nil
 end
 
--- Exact lookup for a known (category, id) pair used before/after mailing
-local function getStacksForItem(category, itemId)
+local function getStacksForItem(category, itemId, tier)
     local inv = getInventory()
     local cat = inv and inv[category]
     if type(cat) ~= "table" then return {}, 0 end
@@ -77,10 +76,13 @@ local function getStacksForItem(category, itemId)
     local total = 0
     for uid, item in pairs(cat) do
         if type(item) == "table" and tostring(item.id) == itemId then
-            local amt = tonumber(item._am) or 1
-            if amt > 0 then
-                total += amt
-                stacks[#stacks + 1] = { uid = uid, amt = amt }
+            local itemTier = tonumber(item.tn)
+            if itemTier == tier then
+                local amt = tonumber(item._am) or 1
+                if amt > 0 then
+                    total += amt
+                    stacks[#stacks + 1] = { uid = uid, amt = amt }
+                end
             end
         end
     end
@@ -89,7 +91,6 @@ local function getStacksForItem(category, itemId)
     return stacks, total
 end
 
--- Searches ALL categories in Save.Get().Inventory and returns ranked matches
 local function searchInventoryItems(query, maxResults)
     local needle = normalizeText(query)
     if needle == "" then return {}, true end
@@ -105,26 +106,31 @@ local function searchInventoryItems(query, maxResults)
             for uid, item in pairs(cat) do
                 if type(item) == "table" and item.id then
                     local rawId = tostring(item.id)
+                    local tier = tonumber(item.tn)
+                    local displayName = tier and (rawId .. " (T" .. tostring(tier) .. ")") or rawId
                     local normId = normalizeText(rawId)
                     local compactId = normId:gsub("%s+", "")
+                    local normDisp = normalizeText(displayName)
                     local score
 
-                    if normId == needle or compactId == needleCompact then
+                    if normId == needle or compactId == needleCompact or normDisp == needle then
                         score = 1
                     elseif normId:sub(1, #needle) == needle or compactId:sub(1, #needleCompact) == needleCompact then
                         score = 2
-                    elseif normId:find(needle, 1, true) or compactId:find(needleCompact, 1, true) then
+                    elseif normId:find(needle, 1, true) or compactId:find(needleCompact, 1, true) or normDisp:find(needle, 1, true) then
                         score = 3
                     end
 
                     if score then
                         local amt = tonumber(item._am) or 1
                         if amt > 0 then
-                            local key = catName .. "\0" .. rawId
+                            local key = catName .. "\0" .. rawId .. "\0" .. tostring(tier or "")
                             local entry = grouped[key]
                             if not entry then
                                 entry = {
                                     id = rawId,
+                                    displayName = displayName,
+                                    tier = tier,
                                     category = catName,
                                     total = 0,
                                     score = score,
@@ -150,7 +156,7 @@ local function searchInventoryItems(query, maxResults)
     table.sort(results, function(a, b)
         if a.score ~= b.score then return a.score < b.score end
         if a.total ~= b.total then return a.total > b.total end
-        return a.id < b.id
+        return a.displayName < b.displayName
     end)
 
     if maxResults and #results > maxResults then
@@ -199,6 +205,7 @@ gui.Parent = guiParent
 local TOPBAR_H = 32
 local FOOTER_H = 56
 local currentWinWidth = 440
+local currentCols = 2
 
 local window = Instance.new("Frame")
 window.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -402,10 +409,32 @@ local bodyLayout = Instance.new("UIListLayout", scrollBody)
 bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
 bodyLayout.Padding = UDim.new(0, 6)
 
+-- Direct height calculation so CanvasSize updates immediately without layout lag
 local function syncCanvasSize()
-    scrollBody.CanvasSize = UDim2.new(0, 0, 0, bodyLayout.AbsoluteContentSize.Y + 22)
+    local totalH = 18 -- top + bottom padding
+    local visibleCount = 0
+    for _, child in ipairs(scrollBody:GetChildren()) do
+        if child:IsA("GuiObject") and child.Visible then
+            totalH += child.Size.Y.Offset
+            visibleCount += 1
+        end
+    end
+    if visibleCount > 1 then
+        totalH += (visibleCount - 1) * 6
+    end
+    local layoutH = bodyLayout.AbsoluteContentSize.Y + 20
+    scrollBody.CanvasSize = UDim2.new(0, 0, 0, math.max(totalH, layoutH))
 end
 bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvasSize)
+
+local function scrollToBottom()
+    syncCanvasSize()
+    local viewH = scrollBody.AbsoluteWindowSize.Y
+    local canvasH = scrollBody.CanvasSize.Y.Offset
+    if canvasH > viewH and viewH > 0 then
+        scrollBody.CanvasPosition = Vector2.new(0, canvasH - viewH)
+    end
+end
 
 -- Fixed Footer at the very bottom with MAIL button
 local footer = Instance.new("Frame")
@@ -507,16 +536,8 @@ recipientGrid.SortOrder = Enum.SortOrder.LayoutOrder
 recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
 recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
 
-local function syncRecipientsHeight()
-    local h = recipientGrid.AbsoluteContentSize.Y
-    recipientsHolder.Size = UDim2.new(1, 0, 0, h)
-    recipientsHolder.Visible = h > 0
-    syncCanvasSize()
-end
-recipientGrid:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncRecipientsHeight)
-
 ----------------------------------------------------------------
--- 6. INVENTORY SECTION (Live Search + Add Button + Item Rows)
+-- 6. INVENTORY SECTION (Live Search + Find Button + Item Rows)
 ----------------------------------------------------------------
 local divider = Instance.new("Frame")
 divider.LayoutOrder = 4
@@ -553,7 +574,7 @@ searchBox.Size = UDim2.new(1, -58, 1, 0)
 searchBox.BackgroundTransparency = 1
 searchBox.ClearTextOnFocus = false
 searchBox.Font = Enum.Font.GothamMedium
-searchBox.PlaceholderText = "Type item name (e.g. Large Gift Bag, Pinata)..."
+searchBox.PlaceholderText = "Type item name (e.g. Pineapple, Large Gift Bag)..."
 searchBox.PlaceholderColor3 = Theme.TextSub
 searchBox.Text = ""
 searchBox.TextColor3 = Theme.TextMain
@@ -573,7 +594,6 @@ searchBtn.ZIndex = 2
 searchBtn.Parent = searchRow
 Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 5)
 
--- Live search results dropdown (appears automatically as you type)
 local resultsHolder = Instance.new("Frame")
 resultsHolder.LayoutOrder = 7
 resultsHolder.Size = UDim2.new(1, 0, 0, 0)
@@ -584,14 +604,6 @@ resultsHolder.Parent = scrollBody
 local resultsLayout = Instance.new("UIListLayout", resultsHolder)
 resultsLayout.SortOrder = Enum.SortOrder.LayoutOrder
 resultsLayout.Padding = UDim.new(0, 4)
-
-local function syncResultsHeight()
-    local h = resultsLayout.AbsoluteContentSize.Y
-    resultsHolder.Size = UDim2.new(1, 0, 0, h)
-    resultsHolder.Visible = h > 0
-    syncCanvasSize()
-end
-resultsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncResultsHeight)
 
 local hintLbl = Instance.new("TextLabel")
 hintLbl.LayoutOrder = 8
@@ -616,18 +628,51 @@ local itemsLayout = Instance.new("UIListLayout", itemsHolder)
 itemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
 itemsLayout.Padding = UDim.new(0, 6)
 
-local function syncItemsHeight()
-    local h = itemsLayout.AbsoluteContentSize.Y
-    itemsHolder.Size = UDim2.new(1, 0, 0, h)
-    itemsHolder.Visible = h > 0
+----------------------------------------------------------------
+-- 7. DIRECT HEIGHT SYNC & RESPONSIVE SIZING ENGINE
+----------------------------------------------------------------
+local recipients = {}
+local queuedItems = {}
+local isMailing = false
+
+local function syncRecipientsHeight()
+    local count = #recipients
+    if count == 0 then
+        recipientsHolder.Size = UDim2.new(1, 0, 0, 0)
+        recipientsHolder.Visible = false
+    else
+        local rows = math.ceil(count / currentCols)
+        local h = rows * 26 + math.max(0, rows - 1) * 5
+        recipientsHolder.Size = UDim2.new(1, 0, 0, h)
+        recipientsHolder.Visible = true
+    end
     syncCanvasSize()
 end
-itemsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncItemsHeight)
 
-----------------------------------------------------------------
--- 7. RESPONSIVE COMPACT SIZING ENGINE
-----------------------------------------------------------------
-local queuedItems = {}
+local function syncResultsHeight(rowCount, rowHeight)
+    if not rowCount or rowCount <= 0 then
+        resultsHolder.Size = UDim2.new(1, 0, 0, 0)
+        resultsHolder.Visible = false
+    else
+        local h = rowCount * rowHeight + math.max(0, rowCount - 1) * 4
+        resultsHolder.Size = UDim2.new(1, 0, 0, h)
+        resultsHolder.Visible = true
+    end
+    syncCanvasSize()
+end
+
+local function syncItemsHeight()
+    local count = #queuedItems
+    if count == 0 then
+        itemsHolder.Size = UDim2.new(1, 0, 0, 0)
+        itemsHolder.Visible = false
+    else
+        local h = count * 46 + math.max(0, count - 1) * 6
+        itemsHolder.Size = UDim2.new(1, 0, 0, h)
+        itemsHolder.Visible = true
+    end
+    syncCanvasSize()
+end
 
 local function applyItemRowResponsiveness(entry, winWidth)
     local compact = winWidth < 380
@@ -652,12 +697,15 @@ local function updateResponsiveLayout()
     window.Size = UDim2.new(0, targetW, 0, targetH)
 
     if targetW >= 420 then
+        currentCols = 3
         recipientGrid.CellSize = UDim2.new(0.32, 0, 0, 26)
         recipientGrid.CellPadding = UDim2.new(0.02, 0, 0, 5)
     elseif targetW >= 290 then
+        currentCols = 2
         recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
         recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
     else
+        currentCols = 1
         recipientGrid.CellSize = UDim2.new(1, 0, 0, 26)
         recipientGrid.CellPadding = UDim2.new(0, 0, 0, 5)
     end
@@ -667,7 +715,6 @@ local function updateResponsiveLayout()
     end
 
     syncRecipientsHeight()
-    syncResultsHeight()
     syncItemsHeight()
     clampWindowPosition()
     clampPillPosition()
@@ -694,9 +741,6 @@ window.Position = UDim2.new(0.5, 0, 0.5, 0)
 ----------------------------------------------------------------
 -- 8. STATE MANAGEMENT & INTERACTIONS
 ----------------------------------------------------------------
-local recipients = {}
-local isMailing = false
-
 local function setStatus(msg, color)
     statusLbl.Text = "Status: " .. msg
     statusLbl.TextColor3 = color or Theme.TextSub
@@ -807,7 +851,7 @@ local function clearSearchResults()
             child:Destroy()
         end
     end
-    syncResultsHeight()
+    syncResultsHeight(0, 26)
 end
 
 local function addQueuedItem(found)
@@ -817,10 +861,11 @@ local function addQueuedItem(found)
     clearSearchResults()
 
     for _, existing in ipairs(queuedItems) do
-        if existing.id == found.id and existing.category == found.category then
+        if existing.id == found.id and existing.category == found.category and existing.tier == found.tier then
             existing.total = found.total
             refreshAllSplitPreviews()
-            setStatus("Updated " .. found.id .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
+            setStatus("Updated " .. found.displayName .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
+            scrollToBottom()
             return
         end
     end
@@ -841,7 +886,7 @@ local function addQueuedItem(found)
     nameLbl.Size = UDim2.new(1, -144, 0, 15)
     nameLbl.BackgroundTransparency = 1
     nameLbl.Font = Enum.Font.GothamBold
-    nameLbl.Text = found.id
+    nameLbl.Text = found.displayName
     nameLbl.TextColor3 = Theme.TextMain
     nameLbl.TextSize = 12
     nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
@@ -903,6 +948,8 @@ local function addQueuedItem(found)
 
     local entry = {
         id = found.id,
+        displayName = found.displayName,
+        tier = found.tier,
         category = found.category,
         total = found.total,
         rowFrame = row,
@@ -946,7 +993,8 @@ local function addQueuedItem(found)
 
     syncItemsHeight()
     refreshAllSplitPreviews()
-    setStatus("Added " .. found.id .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
+    setStatus("Added " .. found.displayName .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
+    scrollToBottom()
 end
 
 local function updateLiveSearchResults()
@@ -972,7 +1020,7 @@ local function updateLiveSearchResults()
         emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
         emptyLbl.Parent = resultsHolder
         Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
-        syncResultsHeight()
+        syncResultsHeight(1, 22)
         return
     end
 
@@ -982,7 +1030,7 @@ local function updateLiveSearchResults()
         btn.Size = UDim2.new(1, 0, 0, 26)
         btn.BackgroundColor3 = Theme.ResultBg
         btn.Font = Enum.Font.GothamMedium
-        btn.Text = string.format("  + %s  [%s]  (%s)", match.id, match.category, formatNumber(match.total))
+        btn.Text = string.format("  + %s  [%s]  (%s)", match.displayName, match.category, formatNumber(match.total))
         btn.TextColor3 = Theme.TextMain
         btn.TextSize = 11
         btn.TextTruncate = Enum.TextTruncate.AtEnd
@@ -999,7 +1047,7 @@ local function updateLiveSearchResults()
         end)
     end
 
-    syncResultsHeight()
+    syncResultsHeight(#matches, 26)
 end
 
 local function submitSearchQuery(query)
@@ -1042,7 +1090,7 @@ local function executeMail()
     local failedPackages = 0
 
     for _, entry in ipairs(queuedItems) do
-        local stacks, liveTotal = getStacksForItem(entry.category, entry.id)
+        local stacks, liveTotal = getStacksForItem(entry.category, entry.id, entry.tier)
         entry.total = liveTotal
 
         if entry.amtBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):lower() == "all" then
@@ -1058,7 +1106,7 @@ local function executeMail()
                 local userOk = true
 
                 setStatus(
-                    string.format("Mailing %s %s to %s (%d/%d)...", formatNumber(perUser), entry.id, username, idx, #recipients),
+                    string.format("Mailing %s %s to %s (%d/%d)...", formatNumber(perUser), entry.displayName, username, idx, #recipients),
                     Theme.Warning
                 )
 
@@ -1072,7 +1120,7 @@ local function executeMail()
                             needed -= chunk
                         else
                             userOk = false
-                            warn(string.format("[Mail Splitter] Failed sending %s to %s: %s", entry.id, username, tostring(err or sent)))
+                            warn(string.format("[Mail Splitter] Failed sending %s to %s: %s", entry.displayName, username, tostring(err or sent)))
                             break
                         end
                         if needed > 0 then
@@ -1093,7 +1141,7 @@ local function executeMail()
             end
         end
 
-        local _, afterTotal = getStacksForItem(entry.category, entry.id)
+        local _, afterTotal = getStacksForItem(entry.category, entry.id, entry.tier)
         entry.total = afterTotal
     end
 
