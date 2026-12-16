@@ -232,15 +232,23 @@ local UltimateCmds = safeRequire(Client, "UltimateCmds")
 local FruitCmds    = safeRequire(Client, "FruitCmds")
 local PotionCmds   = safeRequire(Client, "PotionCmds")
 
--- Always-On Infinite Pet Speed Hook
-if type(PlayerPet) == "table" and type(PlayerPet.GetPetSpeed) == "function" and not PlayerPet._KaitunSpeedHooked then
-    PlayerPet._KaitunSpeedHooked = true
-    local origGetPetSpeed = PlayerPet.GetPetSpeed
-    PlayerPet.GetPetSpeed = function(...)
-        local base = origGetPetSpeed(...)
-        return math.max(tonumber(base) or 0, 9999)
+-- Always-On Infinite Pet Speed (exact hook from PS99 PlayerPet)
+if type(PlayerPet) == "table" and type(PlayerPet.CalculateSpeedMultiplier) == "function" then
+    if type(hookfunction) == "function" then
+        pcall(hookfunction, PlayerPet.CalculateSpeedMultiplier, function()
+            return 9999
+        end)
+    else
+        PlayerPet.CalculateSpeedMultiplier = function()
+            return 9999
+        end
     end
 end
+
+-- Disable PS99's built-in Idle Tracking script
+pcall(function()
+    LocalPlayer.PlayerScripts.Scripts.Core["Idle Tracking"].Enabled = false
+end)
 
 -- One-time startup enchant clear then equip configured highest-tier enchants
 task.spawn(function()
@@ -397,10 +405,10 @@ local function refreshInventory()
 end
 
 ----------------------------------------------------------------
--- 5. SINGLE FARM ZONE (cached)
+-- 5. SINGLE FARM ZONE & BREAKZONE RESOLVER
 ----------------------------------------------------------------
-local areaPart, areaKind, cachedAreaName
-local MAP_FOLDERS = { "Map", "Map2", "Map3" }
+local cachedBreakZone = nil
+local cachedAreaName = nil
 
 local function getCleanZoneName()
     return tostring(Config.AreaName or ""):gsub("^%d+%s*|%s*", ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -410,136 +418,23 @@ local function findArea()
     local target = tostring(Config.AreaName or "")
     if target == "" then return nil end
     local targetLower = target:lower()
-    local cleanLower = getCleanZoneName():lower()
 
-    for _, name in ipairs(MAP_FOLDERS) do
-        local folder = Workspace:FindFirstChild(name)
-        if folder then
+    for _, folder in ipairs(Workspace:GetChildren()) do
+        if folder.Name:match("^Map%d*$") then
             local exact = folder:FindFirstChild(target)
             if exact then return exact end
             for _, child in ipairs(folder:GetChildren()) do
-                local cLower = child.Name:lower()
-                if cLower == targetLower or (cleanLower ~= "" and cLower:find(cleanLower, 1, true)) then
+                if child.Name:lower() == targetLower then
                     return child
                 end
             end
         end
     end
-
-    local zonesFolder = things and things:FindFirstChild("Zones")
-    if zonesFolder then
-        local exact = zonesFolder:FindFirstChild(target) or zonesFolder:FindFirstChild(getCleanZoneName())
-        if exact then return exact end
-        for _, child in ipairs(zonesFolder:GetChildren()) do
-            local cLower = child.Name:lower()
-            if cLower == targetLower or (cleanLower ~= "" and cLower:find(cleanLower, 1, true)) then
-                return child
-            end
-        end
-    end
-
-    return nil
-end
-
-local function getAreaPart()
-    if cachedAreaName ~= Config.AreaName then
-        cachedAreaName = Config.AreaName
-        areaPart, areaKind = nil, nil
-    end
-
-    if areaPart and areaKind == "BREAK_ZONE" and areaPart:IsDescendantOf(Workspace) then
-        return areaPart
-    end
-    areaPart, areaKind = nil, nil
-
-    local area = findArea()
-    if not area then return nil end
-
-    local interact = area:FindFirstChild("INTERACT")
-    local zones = interact and interact:FindFirstChild("BREAK_ZONES")
-    local zone = zones and zones:FindFirstChild("BREAK_ZONE")
-    if zone then
-        areaPart, areaKind = zone, "BREAK_ZONE"
-        return areaPart
-    end
-
-    local spawns = interact and interact:FindFirstChild("BREAKABLE_SPAWNS")
-    local mainSpawn = spawns and (spawns:FindFirstChild("Main") or spawns:GetChildren()[1])
-    if mainSpawn and mainSpawn:IsA("BasePart") then
-        areaPart, areaKind = mainSpawn, "BREAK_ZONE"
-        return areaPart
-    end
-
-    local persistent = area:FindFirstChild("PERSISTENT")
-    local tp = persistent and persistent:FindFirstChild("Teleport")
-    if tp then
-        areaPart, areaKind = tp, "TELEPORT"
-        return areaPart
-    end
     return nil
 end
 
 ----------------------------------------------------------------
--- 6. EVENT-DRIVEN AREA BREAKABLE TRACKING
-----------------------------------------------------------------
-local areaBreakables = {}
-
-local function isBreakableInArea(v)
-    local cleanZone = getCleanZoneName():lower()
-    local pZone = tostring(v:GetAttribute("ParentZone") or v:GetAttribute("Zone") or ""):lower()
-    if cleanZone ~= "" and pZone ~= "" then
-        return pZone == cleanZone or pZone:find(cleanZone, 1, true) ~= nil
-    end
-
-    local ref = (areaPart and areaPart:IsDescendantOf(Workspace)) and areaPart.Position
-    if not ref then
-        local hrp = getHRP()
-        ref = hrp and hrp.Position
-    end
-    if ref then
-        local pos = v:IsA("Model") and v:GetPivot().Position or (v:IsA("BasePart") and v.Position)
-        if pos and (pos - ref).Magnitude <= 125 then
-            return true
-        end
-    end
-    return false
-end
-
-local function trackBreakable(v)
-    if not (v:IsA("Model") or v:IsA("BasePart")) then return end
-    if isBreakableInArea(v) then
-        areaBreakables[v] = true
-    else
-        local conn1, conn2
-        local function check()
-            if isBreakableInArea(v) then
-                areaBreakables[v] = true
-                if conn1 then conn1:Disconnect() end
-                if conn2 then conn2:Disconnect() end
-            end
-        end
-        conn1 = v:GetAttributeChangedSignal("ParentZone"):Connect(check)
-        conn2 = v:GetAttributeChangedSignal("Zone"):Connect(check)
-    end
-end
-
-local function rescanAreaBreakables()
-    if not Breakables then return end
-    for _, v in ipairs(Breakables:GetChildren()) do
-        if isBreakableInArea(v) then
-            areaBreakables[v] = true
-        end
-    end
-end
-
-if Breakables then
-    rescanAreaBreakables()
-    Breakables.ChildAdded:Connect(trackBreakable)
-    Breakables.ChildRemoved:Connect(function(v) areaBreakables[v] = nil end)
-end
-
-----------------------------------------------------------------
--- 7. ROLLING GEMS OBTAINED PER MINUTE WINDOW
+-- 6. ROLLING GEMS OBTAINED PER MINUTE WINDOW
 ----------------------------------------------------------------
 local samples = {}
 
@@ -561,7 +456,7 @@ local function windowDiamondRate()
 end
 
 ----------------------------------------------------------------
--- 8. SLOW-JOB SCHEDULER (ALWAYS-ON KAITUN ROUTINES)
+-- 7. SLOW-JOB SCHEDULER (ALWAYS-ON KAITUN ROUTINES)
 ----------------------------------------------------------------
 local jobs = {}
 local function every(interval, fn, firstDelay)
@@ -598,46 +493,58 @@ end
 
 every(15, recordSample)
 
--- Stay in Configured Area & Rescan Breakables on Arrival
-every(1, function()
+-- Teleport to Area, stream in INTERACT via PERSISTENT.Teleport, then lock to BREAK_ZONE
+local lastWorldTp = 0
+every(0.5, function()
     local hrp = getHRP()
     if not hrp then return end
-    local part = getAreaPart()
-    if not part then
-        local cleanZone = getCleanZoneName()
-        if cleanZone ~= "" then
-            pcall(Network.Invoke, "Teleports_RequestTeleport", cleanZone)
+
+    if cachedAreaName ~= Config.AreaName then
+        cachedAreaName = Config.AreaName
+        cachedBreakZone = nil
+    end
+
+    if cachedBreakZone and cachedBreakZone:IsDescendantOf(Workspace) then
+        if (hrp.Position - cachedBreakZone.Position).Magnitude > 15 then
+            hrp.CFrame = cachedBreakZone.CFrame
         end
         return
     end
-    if (hrp.Position - part.Position).Magnitude > 20 then
-        hrp.CFrame = part.CFrame
-        task.wait(0.2)
-        rescanAreaBreakables()
-    elseif not next(areaBreakables) then
-        rescanAreaBreakables()
-    end
-end)
+    cachedBreakZone = nil
 
--- Always-On Infinite Pet Speed
-every(0.5, function()
-    local petsFolder = things and things:FindFirstChild("Pets")
-    if not petsFolder then return end
-
-    local myId = tostring(LocalPlayer.UserId)
-    local myName = LocalPlayer.Name
-
-    for _, pet in ipairs(petsFolder:GetChildren()) do
-        local owner = tostring(pet:GetAttribute("Owner") or pet:GetAttribute("UserId") or "")
-        if owner == "" or owner == myId or owner == myName then
-            for _, desc in ipairs(pet:GetDescendants()) do
-                if desc:IsA("AlignPosition") then
-                    desc.MaxVelocity = math.huge
-                    desc.Responsiveness = 200
-                elseif desc:IsA("Humanoid") then
-                    desc.WalkSpeed = 9999
-                end
+    local area = findArea()
+    if not area then
+        if os.clock() - lastWorldTp >= 3 then
+            lastWorldTp = os.clock()
+            local cleanZone = getCleanZoneName()
+            if cleanZone ~= "" then
+                pcall(Network.Invoke, "Teleports_RequestTeleport", cleanZone)
             end
+        end
+        return
+    end
+
+    if not area:FindFirstChild("INTERACT") then
+        local persistent = area:FindFirstChild("PERSISTENT")
+        local tp = persistent and persistent:FindFirstChild("Teleport")
+        if tp then
+            repeat
+                hrp = getHRP()
+                if not hrp then break end
+                hrp.CFrame = tp.CFrame
+                task.wait(0.1)
+            until area:FindFirstChild("INTERACT") or not area.Parent
+        end
+    end
+
+    local interact = area:FindFirstChild("INTERACT")
+    local breakZones = interact and interact:FindFirstChild("BREAK_ZONES")
+    local breakZone = breakZones and breakZones:FindFirstChild("BREAK_ZONE")
+    if breakZone then
+        cachedBreakZone = breakZone
+        hrp = getHRP()
+        if hrp then
+            hrp.CFrame = breakZone.CFrame
         end
     end
 end)
@@ -820,7 +727,7 @@ every(120, function()
 end, 120)
 
 ----------------------------------------------------------------
--- 9. KAITUN AREA FARM CARD UI (GEMS/MIN ONLY)
+-- 8. KAITUN AREA FARM CARD UI (GEMS/MIN ONLY)
 ----------------------------------------------------------------
 if CG:FindFirstChild("AFK_Saver_UI") then CG.AFK_Saver_UI:Destroy() end
 if CG:FindFirstChild("AFK_Toggle_Btn") then CG.AFK_Toggle_Btn:Destroy() end
@@ -1058,7 +965,7 @@ every(1, function()
 end)
 
 ----------------------------------------------------------------
--- 10. LOOTBAGS / ORBS
+-- 9. LOOTBAGS / ORBS
 ----------------------------------------------------------------
 local lootbags = things and things:FindFirstChild("Lootbags")
 if lootbags then
@@ -1079,7 +986,7 @@ pcall(function()
 end)
 
 ----------------------------------------------------------------
--- 11. AREA FARM LOOP: ALWAYS-ON AUTO-TAP BREAKABLES
+-- 10. AREA FARM LOOP: ALWAYS-ON AUTO-TAP BREAKABLES
 ----------------------------------------------------------------
 local lastDamage = os.clock()
 task.spawn(function()
@@ -1087,7 +994,7 @@ task.spawn(function()
         task.wait()
 
         local hrp = getHRP()
-        if hrp then
+        if hrp and Breakables then
             local now = os.clock()
             local hits = math.floor((now - lastDamage) / Config.DamageInterval)
             if hits > Config.MaxHitsPerFrame then
@@ -1098,26 +1005,26 @@ task.spawn(function()
             end
 
             if hits > 0 then
-                local refPos = (areaPart and areaPart:IsDescendantOf(Workspace)) and areaPart.Position or hrp.Position
-                local closestUid = nil
+                local refPos = (cachedBreakZone and cachedBreakZone.Parent) and cachedBreakZone.Position or hrp.Position
+                local closestName = nil
                 local closestDist = math.huge
 
-                for v in pairs(areaBreakables) do
-                    if v.Parent then
-                        local pos = v:IsA("Model") and v:GetPivot().Position or v.Position
-                        local dist = (pos - refPos).Magnitude
-                        if dist <= 135 and dist < closestDist then
-                            closestDist = dist
-                            closestUid = v.Name
+                for _, v in ipairs(Breakables:GetChildren()) do
+                    if v:IsA("Model") then
+                        local ok, pivot = pcall(v.GetPivot, v)
+                        if ok and pivot then
+                            local dist = (pivot.Position - refPos).Magnitude
+                            if dist <= 120 and dist < closestDist then
+                                closestDist = dist
+                                closestName = v.Name
+                            end
                         end
-                    else
-                        areaBreakables[v] = nil
                     end
                 end
 
-                if closestUid then
+                if closestName then
                     for _ = 1, hits do
-                        pcall(Network.UnreliableFire, "Breakables_PlayerDealDamage", closestUid)
+                        pcall(Network.UnreliableFire, "Breakables_PlayerDealDamage", closestName)
                     end
                 end
             end
