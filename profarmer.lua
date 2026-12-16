@@ -19,7 +19,7 @@ repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.
 -- CONFIG
 ----------------------------------------------------------------
 getgenv().Config = {
-    AreaName = "6 | Cherry Blossom",
+    AreaName = "279 | Hollow Veil Castle",
 
     -- One-Time Startup Enchants (exact same format as Piñata script)
     clearEnchants = true,
