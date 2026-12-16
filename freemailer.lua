@@ -480,6 +480,8 @@ scrollBody.BackgroundTransparency = 1
 scrollBody.BorderSizePixel = 0
 scrollBody.ScrollBarThickness = 4
 scrollBody.ScrollBarImageColor3 = Theme.Accent
+scrollBody.ScrollingDirection = Enum.ScrollingDirection.Y
+scrollBody.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
 scrollBody.CanvasSize = UDim2.new(0, 0, 0, 0)
 scrollBody.Parent = window
 
@@ -493,8 +495,8 @@ local bodyLayout = Instance.new("UIListLayout", scrollBody)
 bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
 bodyLayout.Padding = UDim.new(0, 6)
 
+-- Never overwrites CanvasPosition; only updates CanvasSize when height actually changes
 local function syncCanvasSize()
-    local prevScrollY = scrollBody.CanvasPosition.Y
     local totalH = 18
     local visibleCount = 0
     for _, child in ipairs(scrollBody:GetChildren()) do
@@ -509,14 +511,8 @@ local function syncCanvasSize()
     local layoutH = bodyLayout.AbsoluteContentSize.Y + 20
     local newCanvasH = math.max(totalH, layoutH)
 
-    if scrollBody.CanvasSize.Y.Offset ~= newCanvasH then
+    if math.abs(scrollBody.CanvasSize.Y.Offset - newCanvasH) > 1 then
         scrollBody.CanvasSize = UDim2.new(0, 0, 0, newCanvasH)
-    end
-
-    local viewH = scrollBody.AbsoluteWindowSize.Y
-    if viewH > 0 then
-        local maxScroll = math.max(0, newCanvasH - viewH)
-        scrollBody.CanvasPosition = Vector2.new(0, math.clamp(prevScrollY, 0, maxScroll))
     end
 end
 bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvasSize)
@@ -743,6 +739,18 @@ local recipients = {}
 local queuedItems = {}
 local isMailing = false
 
+local function isAnyTextBoxFocused()
+    if userBox:IsFocused() or searchBox:IsFocused() then
+        return true
+    end
+    for _, entry in ipairs(queuedItems) do
+        if entry.amtBox and entry.amtBox:IsFocused() then
+            return true
+        end
+    end
+    return false
+end
+
 local function syncRecipientsHeight()
     local count = #recipients
     if count == 0 then
@@ -797,6 +805,11 @@ local function applyItemRowResponsiveness(entry, winWidth)
 end
 
 local function updateResponsiveLayout()
+    -- Skip resizing while mobile soft keyboard is open so ScrollingFrame doesn't squish & scroll up
+    if isAnyTextBoxFocused() then
+        return
+    end
+
     local vp = getViewportSize()
 
     local targetW = math.clamp(math.floor(vp.X * 0.68), 235, 460)
@@ -1180,18 +1193,12 @@ renderMatchingOptions = function(force)
         lastRenderedQuery = ""
         lastRenderedFingerprint = ""
 
-        local savedScrollY = scrollBody.CanvasPosition.Y
         for _, child in ipairs(resultsHolder:GetChildren()) do
             if child:IsA("GuiObject") then
                 child:Destroy()
             end
         end
         syncResultsHeight(0, 25)
-        local viewH = scrollBody.AbsoluteWindowSize.Y
-        if viewH > 0 then
-            local maxScroll = math.max(0, scrollBody.CanvasSize.Y.Offset - viewH)
-            scrollBody.CanvasPosition = Vector2.new(0, math.clamp(savedScrollY, 0, maxScroll))
-        end
         return
     end
 
@@ -1208,13 +1215,15 @@ renderMatchingOptions = function(force)
     lastRenderedQuery = normQuery
     lastRenderedFingerprint = fingerprint
 
-    local savedScrollY = scrollBody.CanvasPosition.Y
-
+    local oldChildren = {}
     for _, child in ipairs(resultsHolder:GetChildren()) do
         if child:IsA("GuiObject") then
-            child:Destroy()
+            oldChildren[#oldChildren + 1] = child
         end
     end
+
+    local newRowCount = 0
+    local newRowHeight = 25
 
     if #cachedInventory == 0 then
         local emptyLbl = Instance.new("TextLabel")
@@ -1228,7 +1237,8 @@ renderMatchingOptions = function(force)
         emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
         emptyLbl.Parent = resultsHolder
         Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
-        syncResultsHeight(1, 22)
+        newRowCount = 1
+        newRowHeight = 22
     elseif #options == 0 then
         local emptyLbl = Instance.new("TextLabel")
         emptyLbl.LayoutOrder = 1
@@ -1241,7 +1251,8 @@ renderMatchingOptions = function(force)
         emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
         emptyLbl.Parent = resultsHolder
         Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
-        syncResultsHeight(1, 22)
+        newRowCount = 1
+        newRowHeight = 22
     else
         for idx, match in ipairs(options) do
             local btn = Instance.new("TextButton")
@@ -1265,14 +1276,15 @@ renderMatchingOptions = function(force)
                 addQueuedItem(match)
             end)
         end
-        syncResultsHeight(#options, 25)
+        newRowCount = #options
+        newRowHeight = 25
     end
 
-    local viewH = scrollBody.AbsoluteWindowSize.Y
-    if viewH > 0 then
-        local maxScroll = math.max(0, scrollBody.CanvasSize.Y.Offset - viewH)
-        scrollBody.CanvasPosition = Vector2.new(0, math.clamp(savedScrollY, 0, maxScroll))
+    for _, old in ipairs(oldChildren) do
+        old:Destroy()
     end
+
+    syncResultsHeight(newRowCount, newRowHeight)
 end
 
 local function addTopFilteredMatch()
@@ -1488,7 +1500,9 @@ task.spawn(function()
             local ok, count = scanAndCacheInventory()
             if ok then
                 syncQueuedItemsWithCache()
-                renderMatchingOptions(false)
+                if normalizeText(searchBox.Text) ~= "" then
+                    renderMatchingOptions(false)
+                end
                 if statusLbl.Text:find("^Status: Scanning") or statusLbl.Text:find("^Status: Live inventory") or statusLbl.Text:find("^Status: Failed to read") then
                     setStatus(string.format("Live inventory: %d unique IDs (1s sync)", count), Theme.Success)
                 end
