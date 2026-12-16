@@ -10,20 +10,27 @@ local LocalPlayer = Players.LocalPlayer
 repeat task.wait(0.5) until LocalPlayer
 
 ----------------------------------------------------------------
--- 1. PS99 MODULES & MAIL REMOTE
+-- 0. CLEAN UP ANY PREVIOUS UI INSTANCE IMMEDIATELY
 ----------------------------------------------------------------
-local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 15)
-if not NetworkFolder then
-    warn("[Mail Splitter] Failed to locate ReplicatedStorage.Network.")
-    return
+local UI_NAME = "PS99_MailSplitter_UI"
+local function destroyOldUI(parent)
+    if not parent then return end
+    pcall(function()
+        for _, child in ipairs(parent:GetChildren()) do
+            if child.Name == UI_NAME then
+                child:Destroy()
+            end
+        end
+    end)
 end
 
-local MailboxSendRemote = NetworkFolder:FindFirstChild("Mailbox: Send") or NetworkFolder:WaitForChild("Mailbox: Send", 15)
-if not MailboxSendRemote then
-    warn("[Mail Splitter] Failed to locate Mailbox: Send remote.")
-    return
-end
+destroyOldUI(gethui and gethui())
+destroyOldUI(CoreGui)
+destroyOldUI(LocalPlayer:FindFirstChildOfClass("PlayerGui"))
 
+----------------------------------------------------------------
+-- 1. PS99 SAVE MODULE
+----------------------------------------------------------------
 local Library = ReplicatedStorage:WaitForChild("Library", 15)
 local Client = Library and Library:WaitForChild("Client", 15)
 if not Client then
@@ -48,7 +55,18 @@ end
 ----------------------------------------------------------------
 -- 2. HELPERS & INVENTORY ID CACHE
 ----------------------------------------------------------------
-local cachedInventory = {} -- Pre-scanned list of { id, displayName, tier, category, total, normId, compactId }
+local cachedInventory = {} -- { id, displayName, tier, category, total, normId, compactId }
+
+local function connectTap(btn, callback)
+    local lastFire = 0
+    btn.Activated:Connect(function()
+        if not btn.Active then return end
+        local now = os.clock()
+        if now - lastFire < 0.15 then return end
+        lastFire = now
+        callback()
+    end)
+end
 
 local function formatNumber(n)
     local formatted = tostring(math.floor(n or 0))
@@ -67,6 +85,15 @@ local function normalizeText(str)
         :gsub("ñ", "n")
         :gsub("Ñ", "n")
         :lower()
+end
+
+local function isAllowedInventoryItem(catName, itemId)
+    local normCat = normalizeText(catName)
+    if normCat == "currency" or normCat == "currencies" then
+        local normId = normalizeText(itemId)
+        return normId == "diamonds" or normId == "diamond"
+    end
+    return true
 end
 
 local function getSearchNeedles(rawQuery)
@@ -107,7 +134,7 @@ local function getInventoryTable()
     return nil
 end
 
--- Scans the entire inventory on execution (and on refresh) and saves all item IDs + totals
+-- Scans inventory and skips all Currency entries except Diamonds
 local function scanAndCacheInventory()
     local inv = getInventoryTable()
     if not inv then
@@ -120,28 +147,30 @@ local function scanAndCacheInventory()
         if type(cat) == "table" then
             for _, item in pairs(cat) do
                 if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
-                    local amt = tonumber(item._am) or 1
-                    if amt > 0 then
-                        local rawId = item.id
-                        local tier = tonumber(item.tn)
-                        local displayName = tier and (rawId .. " (T" .. tostring(tier) .. ")") or rawId
-                        local key = catName .. "\0" .. rawId .. "\0" .. tostring(tier or "")
+                    local rawId = item.id
+                    if isAllowedInventoryItem(catName, rawId) then
+                        local amt = tonumber(item._am) or 1
+                        if amt > 0 then
+                            local tier = tonumber(item.tn)
+                            local displayName = tier and (rawId .. " (T" .. tostring(tier) .. ")") or rawId
+                            local key = catName .. "\0" .. rawId .. "\0" .. tostring(tier or "")
 
-                        local entry = grouped[key]
-                        if not entry then
-                            local normDisp = normalizeText(displayName)
-                            entry = {
-                                id = rawId,
-                                displayName = displayName,
-                                tier = tier,
-                                category = catName,
-                                total = 0,
-                                normId = normDisp,
-                                compactId = normDisp:gsub("%s+", ""),
-                            }
-                            grouped[key] = entry
+                            local entry = grouped[key]
+                            if not entry then
+                                local normDisp = normalizeText(displayName)
+                                entry = {
+                                    id = rawId,
+                                    displayName = displayName,
+                                    tier = tier,
+                                    category = catName,
+                                    total = 0,
+                                    normId = normDisp,
+                                    compactId = normDisp:gsub("%s+", ""),
+                                }
+                                grouped[key] = entry
+                            end
+                            entry.total += amt
                         end
-                        entry.total += amt
                     end
                 end
             end
@@ -162,7 +191,6 @@ local function scanAndCacheInventory()
     return true, #list
 end
 
--- Filters the pre-saved cachedInventory based on what the user is typing
 local function filterCachedOptions(query, maxResults)
     local needles = getSearchNeedles(query)
     if #needles == 0 then
@@ -211,8 +239,10 @@ local function filterCachedOptions(query, maxResults)
     return results
 end
 
--- Live stack lookup right when MAIL is pressed
 local function getLiveStacks(category, itemId, tier)
+    if not isAllowedInventoryItem(category, itemId) then
+        return {}, 0
+    end
     local inv = getInventoryTable()
     local cat = inv and inv[category]
     if type(cat) ~= "table" then return {}, 0 end
@@ -225,7 +255,7 @@ local function getLiveStacks(category, itemId, tier)
                 local amt = tonumber(item._am) or 1
                 if amt > 0 then
                     total += amt
-                    stacks[#stacks + 1] = { uid = uid, amt = amt }
+                    stacks[#stacks + 1] = { uid = tostring(uid), amt = amt }
                 end
             end
         end
@@ -254,12 +284,7 @@ local Theme = {
     TextSub   = Color3.fromRGB(145, 153, 168),
 }
 
-local UI_NAME = "PS99_MailSplitter_UI"
 local guiParent = (gethui and gethui()) or CoreGui or LocalPlayer:WaitForChild("PlayerGui")
-if guiParent:FindFirstChild(UI_NAME) then
-    guiParent[UI_NAME]:Destroy()
-end
-
 local gui = Instance.new("ScreenGui")
 gui.Name = UI_NAME
 gui.ResetOnSpawn = false
@@ -529,11 +554,15 @@ statusLbl.Parent = footer
 local mailBtn = Instance.new("TextButton")
 mailBtn.Position = UDim2.new(0, 10, 0, 20)
 mailBtn.Size = UDim2.new(1, -20, 0, 30)
-mailBtn.BackgroundColor3 = Theme.Accent
+mailBtn.BackgroundColor3 = Theme.ChipBg
+mailBtn.BackgroundTransparency = 0.35
 mailBtn.Font = Enum.Font.GothamBold
-mailBtn.Text = "MAIL"
-mailBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-mailBtn.TextSize = 13
+mailBtn.Text = "MAIL (Add User)"
+mailBtn.TextColor3 = Theme.TextSub
+mailBtn.TextSize = 12
+mailBtn.Active = false
+mailBtn.AutoButtonColor = false
+pcall(function() mailBtn.Interactable = false end)
 mailBtn.Parent = footer
 Instance.new("UICorner", mailBtn).CornerRadius = UDim.new(0, 7)
 
@@ -670,7 +699,6 @@ searchBtn.ZIndex = 2
 searchBtn.Parent = searchRow
 Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 5)
 
--- Matching options container directly below search bar
 local resultsHolder = Instance.new("Frame")
 resultsHolder.LayoutOrder = 7
 resultsHolder.Size = UDim2.new(1, 0, 0, 0)
@@ -816,7 +844,7 @@ updateResponsiveLayout()
 window.Position = UDim2.new(0.5, 0, 0.5, 0)
 
 ----------------------------------------------------------------
--- 8. STATE MANAGEMENT & INTERACTIONS
+-- 8. STATE MANAGEMENT & MAIL LOCK
 ----------------------------------------------------------------
 local function setStatus(msg, color)
     statusLbl.Text = "Status: " .. msg
@@ -824,13 +852,60 @@ local function setStatus(msg, color)
 end
 
 local function resolveMailAmount(rawText, totalInInv)
-    local trimmed = tostring(rawText or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local trimmed = tostring(rawText or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub(",", "")
     if trimmed:lower() == "all" then
         return totalInInv
     end
     local num = math.floor(tonumber(trimmed) or 0)
     if num <= 0 then return 0 end
     return math.min(num, totalInInv)
+end
+
+-- Returns nil ONLY when ready to mail; otherwise returns lock label
+local function getMailLockReason()
+    if isMailing then
+        return "MAILING..."
+    end
+    local userCount = #recipients
+    if userCount == 0 then
+        return "MAIL (Add User)"
+    end
+    if #queuedItems == 0 then
+        return "MAIL (Add Item)"
+    end
+    for _, entry in ipairs(queuedItems) do
+        local toMail = resolveMailAmount(entry.amtBox.Text, entry.total)
+        if toMail <= 0 then
+            return "MAIL (Enter Qty)"
+        end
+        if math.floor(toMail / userCount) <= 0 then
+            return "MAIL (Qty Too Low)"
+        end
+    end
+    return nil
+end
+
+local function updateMailButtonState()
+    local lockReason = getMailLockReason()
+    local ready = (lockReason == nil)
+
+    mailBtn.Active = ready
+    mailBtn.AutoButtonColor = ready
+    pcall(function() mailBtn.Interactable = ready end)
+
+    if ready then
+        mailBtn.Text = "MAIL"
+        mailBtn.TextSize = 13
+        mailBtn.BackgroundColor3 = Theme.Accent
+        mailBtn.BackgroundTransparency = 0
+        mailBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    else
+        mailBtn.Text = lockReason
+        mailBtn.TextSize = 12
+        mailBtn.BackgroundColor3 = Theme.ChipBg
+        mailBtn.BackgroundTransparency = 0.35
+        mailBtn.TextColor3 = Theme.TextSub
+    end
 end
 
 local function refreshAllSplitPreviews()
@@ -860,6 +935,7 @@ local function refreshAllSplitPreviews()
             end
         end
     end
+    updateMailButtonState()
 end
 
 local function rebuildRecipientChips()
@@ -884,7 +960,7 @@ local function rebuildRecipientChips()
         cStroke.Color = Theme.Border
         cStroke.Thickness = 1
 
-        chip.Activated:Connect(function()
+        connectTap(chip, function()
             if isMailing then return end
             table.remove(recipients, idx)
             rebuildRecipientChips()
@@ -936,6 +1012,7 @@ local lastRenderedQuery = nil
 
 local function addQueuedItem(found)
     if isMailing or not found then return end
+    if not isAllowedInventoryItem(found.category, found.id) then return end
 
     searchBox.Text = ""
     lastRenderedQuery = nil
@@ -1038,12 +1115,13 @@ local function addQueuedItem(found)
         totalLbl = totalLbl,
         splitLbl = splitLbl,
         amtBox = amtBox,
+        lastAmtText = "",
     }
     queuedItems[#queuedItems + 1] = entry
     applyItemRowResponsiveness(entry, currentWinWidth)
 
     amtBox.FocusLost:Connect(function()
-        local raw = amtBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+        local raw = amtBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):gsub(",", "")
         if raw:lower() == "all" then
             amtBox.Text = tostring(entry.total)
         elseif raw ~= "" then
@@ -1054,12 +1132,16 @@ local function addQueuedItem(found)
                 amtBox.Text = tostring(n)
             end
         end
+        entry.lastAmtText = amtBox.Text
         refreshAllSplitPreviews()
     end)
 
-    amtBox:GetPropertyChangedSignal("Text"):Connect(refreshAllSplitPreviews)
+    amtBox:GetPropertyChangedSignal("Text"):Connect(function()
+        entry.lastAmtText = amtBox.Text
+        refreshAllSplitPreviews()
+    end)
 
-    removeBtn.Activated:Connect(function()
+    connectTap(removeBtn, function()
         if isMailing then return end
         for i, item in ipairs(queuedItems) do
             if item == entry then
@@ -1140,7 +1222,7 @@ renderMatchingOptions = function(force)
         stroke.Transparency = 0.6
         stroke.Thickness = 1
 
-        btn.Activated:Connect(function()
+        connectTap(btn, function()
             addQueuedItem(match)
         end)
     end
@@ -1159,28 +1241,24 @@ local function addTopFilteredMatch()
 end
 
 ----------------------------------------------------------------
--- 9. MAIL EXECUTION
+-- 9. MAIL EXECUTION (EXACT COBALT EF_RELAY CALL)
 ----------------------------------------------------------------
 local function executeMail()
-    if isMailing then return end
+    if getMailLockReason() ~= nil then return end
 
-    if #recipients == 0 then
-        setStatus("Add at least 1 recipient username first.", Theme.Danger)
-        return
-    end
-    if #queuedItems == 0 then
-        setStatus("Select at least 1 item to mail.", Theme.Danger)
+    local networkFolder = ReplicatedStorage:FindFirstChild("Network")
+    local relayRemote = networkFolder and networkFolder:FindFirstChild("EF_Relay")
+    if not relayRemote then
+        setStatus("Remote EF_Relay not found in ReplicatedStorage.Network.", Theme.Danger)
         return
     end
 
     isMailing = true
-    mailBtn.Text = "MAILING..."
-    mailBtn.BackgroundColor3 = Theme.ChipBg
+    updateMailButtonState()
 
     local totalPackagesSent = 0
     local failedPackages = 0
     local lastFailReason = nil
-    local sendRemote = NetworkFolder:FindFirstChild("Mailbox: Send") or MailboxSendRemote
 
     for _, entry in ipairs(queuedItems) do
         local stacks, liveTotal = getLiveStacks(entry.category, entry.id, entry.tier)
@@ -1207,15 +1285,15 @@ local function executeMail()
                     if needed <= 0 then break end
                     if stack.amt > 0 then
                         local chunk = math.min(needed, stack.amt)
-                        local payload = {
-                            [1] = username,
-                            [2] = "",
-                            [3] = entry.category,
-                            [4] = stack.uid,
-                            [5] = chunk,
-                        }
+
                         local ok, sent, err = pcall(function()
-                            return sendRemote:InvokeServer(unpack(payload))
+                            return relayRemote:InvokeServer(
+                                tostring(username),
+                                "",
+                                tostring(entry.category),
+                                tostring(stack.uid),
+                                tonumber(chunk)
+                            )
                         end)
 
                         if ok and sent then
@@ -1248,7 +1326,6 @@ local function executeMail()
     end
 
     scanAndCacheInventory()
-    refreshAllSplitPreviews()
     renderMatchingOptions(true)
 
     if totalPackagesSent == 0 and failedPackages == 0 then
@@ -1266,14 +1343,13 @@ local function executeMail()
     end
 
     isMailing = false
-    mailBtn.Text = "MAIL"
-    mailBtn.BackgroundColor3 = Theme.Accent
+    refreshAllSplitPreviews()
 end
 
 ----------------------------------------------------------------
 -- 10. WIRE UP BUTTONS, LIVE TYPING & INITIAL SCAN
 ----------------------------------------------------------------
-addUserBtn.Activated:Connect(function()
+connectTap(addUserBtn, function()
     addRecipient(userBox.Text)
 end)
 
@@ -1287,25 +1363,31 @@ searchBox:GetPropertyChangedSignal("Text"):Connect(function()
     renderMatchingOptions(false)
 end)
 
--- Fires when mobile/cloud-phone keyboard closes even if enterPressed is false
 searchBox.FocusLost:Connect(function()
     renderMatchingOptions(true)
 end)
 
--- Fast polling while typing so mobile/emulator keyboards update options live
+-- Live polling for mobile/cloud-phone keyboards (search box + item amount boxes)
 task.spawn(function()
     while gui.Parent do
         if searchBox:IsFocused() then
             renderMatchingOptions(false)
         end
+        for _, entry in ipairs(queuedItems) do
+            if entry.amtBox.Text ~= entry.lastAmtText then
+                entry.lastAmtText = entry.amtBox.Text
+                refreshAllSplitPreviews()
+            end
+        end
         task.wait(0.15)
     end
 end)
 
-rescanBtn.Activated:Connect(function()
+connectTap(rescanBtn, function()
     if isMailing then return end
     local ok, count = scanAndCacheInventory()
     renderMatchingOptions(true)
+    refreshAllSplitPreviews()
     if ok then
         setStatus(string.format("Rescanned %d unique item IDs.", count), Theme.Success)
     else
@@ -1313,13 +1395,14 @@ rescanBtn.Activated:Connect(function()
     end
 end)
 
-searchBtn.Activated:Connect(addTopFilteredMatch)
+connectTap(searchBtn, addTopFilteredMatch)
 
-mailBtn.Activated:Connect(function()
+connectTap(mailBtn, function()
+    if getMailLockReason() ~= nil then return end
     task.spawn(executeMail)
 end)
 
-minBtn.Activated:Connect(function()
+connectTap(minBtn, function()
     window.Visible = false
     reopenBtn.Visible = true
     clampPillPosition()
@@ -1328,6 +1411,8 @@ end)
 closeBtn.Activated:Connect(function()
     gui:Destroy()
 end)
+
+updateMailButtonState()
 
 -- Initial inventory ID scan on execution
 task.spawn(function()
@@ -1339,6 +1424,7 @@ task.spawn(function()
     end
 
     renderMatchingOptions(true)
+    updateMailButtonState()
     if ok then
         setStatus(string.format("Scanned %d unique item IDs.", count), Theme.Success)
     else
