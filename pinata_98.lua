@@ -1,63 +1,951 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local CoreGui = game:GetService("CoreGui")
-local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
+local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
+local SoundService = game:GetService("SoundService")
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Terrain = Workspace:FindFirstChildOfClass("Terrain")
 
 local LocalPlayer = Players.LocalPlayer
-repeat task.wait(0.5) until LocalPlayer
+repeat task.wait(1) until LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 
 ----------------------------------------------------------------
--- 1. PS99 MODULES & EF_RELAY REMOTE
+-- CONFIG
 ----------------------------------------------------------------
-local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 15)
-local RelayRemote = NetworkFolder and NetworkFolder:WaitForChild("EF_Relay", 15)
-if not RelayRemote then
-    warn("[Mail Splitter] Failed to locate ReplicatedStorage.Network.EF_Relay")
-    return
+getgenv().Config = {
+    AreaName = "6 | Cherry Blossom",
+    GoogleSheetUrl = "https://script.google.com/macros/s/AKfycbx9RMKZr0y2aID96kUlPam9jRPLRduzMp9E97QV7QQ5aQmoZa8SnXcB8Pgx4jV0Q_2dcg/exec",
+
+    TargetFlag = "Fortune Flag",
+
+    mainUser = "Ps99_dias", -- everything is mailed here: Huges, Titanics and gift bags
+    autoClaimMail = true,
+    autoSendMail = true,
+    largeGiftThreshold = 20000,
+    giftBagThreshold = 200000,
+
+    -- One-Time Startup Cleanup & Enchants
+    autoDeletePets = true,
+    KeepPet = "Cat",
+    clearEnchants = true,
+    autoEquipEnchants = true,
+    Enchants = {
+        { name = "Treasure Hunter", count = 3 },
+        { name = "Criticals", count = 2 },
+    },
+
+    -- Tuning
+    DamageInterval = 0.02,  -- seconds between damage hits (several hits are sent per frame when FPS is low)
+    MaxHitsPerFrame = 10,   -- safety cap on hits sent in a single frame
+    InventoryInterval = 3,  -- seconds between save-data scans
+    HideFps = 8,            -- FPS cap while the dark overlay is showing
+    ShowFps = 30,           -- FPS cap while the game is shown
+    RateWindowMin = 10,     -- minutes used for the rolling rate (UI + Google Sheet)
+    StripMap = true,        -- pass at start (and on a timer) that hides/strips map objects
+    StripMemory = true,     -- also clear texture, mesh, sound and clothing references to free RAM (needs StripMap)
+    StripEverySec = 300,    -- re-run the strip this often (seconds) to catch newly loaded objects
+    HideGameUI = true,      -- disable the game's own GUI while the overlay is up
+}
+
+----------------------------------------------------------------
+-- 1. LOW CPU / LOW GPU
+----------------------------------------------------------------
+local function setRendering(enabled)
+    pcall(function() RunService:Set3dRenderingEnabled(enabled) end)
 end
 
+pcall(function()
+    UserSettings():GetService("UserGameSettings").MasterVolume = 0
+    StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false)
+end)
+pcall(function() SoundService.Volume = 0 end)
+pcall(function() sethiddenproperty(Lighting, "Technology", 2) end)
+pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+
+Lighting.GlobalShadows = false
+Lighting.FogEnd = 9e9
+Lighting.Brightness = 0
+
+for _, v in ipairs(Lighting:GetChildren()) do
+    if v:IsA("PostEffect") then
+        v.Enabled = false
+    end
+end
+
+if Terrain then
+    pcall(function() sethiddenproperty(Terrain, "Decoration", false) end)
+    Terrain.WaterWaveSize = 0
+    Terrain.WaterWaveSpeed = 0
+    Terrain.WaterReflectance = 0
+    Terrain.WaterTransparency = 1
+end
+
+local function hidePart(v)
+    v.Material = Enum.Material.Plastic
+    v.Transparency = 1
+    v.Reflectance = 0
+end
+local function hideMeshPart(v)
+    hidePart(v)
+    v.TextureID = ""
+    if Config.StripMemory then v.RenderFidelity = Enum.RenderFidelity.Performance end
+end
+local function hideDecal(v)
+    v.Transparency = 1
+    if Config.StripMemory then v.Texture = "" end
+end
+local function disable(v) v.Enabled = false end
+local function clearEmitter(v)
+    v.Enabled = false
+    if Config.StripMemory then v.Texture = "" end
+end
+local function clearSpecialMesh(v)
+    v.TextureId = ""
+    if Config.StripMemory then v.MeshId = "" end
+end
+local function shrinkExplosion(v)
+    v.BlastPressure = 1
+    v.BlastRadius = 1
+end
+local function clearSurfaceAppearance(v)
+    v.ColorMap = ""
+    v.NormalMap = ""
+    v.MetalnessMap = ""
+    v.RoughnessMap = ""
+end
+local function clearSound(v)
+    v:Stop()
+    v.Volume = 0
+    v.SoundId = ""
+end
+local function clearShirt(v) v.ShirtTemplate = "" end
+local function clearPants(v) v.PantsTemplate = "" end
+local function clearShirtGraphic(v) v.Graphic = "" end
+local function clearSky(v)
+    v.SkyboxBk = ""
+    v.SkyboxDn = ""
+    v.SkyboxFt = ""
+    v.SkyboxLf = ""
+    v.SkyboxRt = ""
+    v.SkyboxUp = ""
+end
+
+local classHandlers = {}
+local function resolveHandler(v)
+    if v:IsA("MeshPart") then return hideMeshPart
+    elseif v:IsA("BasePart") then return hidePart
+    elseif v:IsA("Decal") or v:IsA("Texture") then return hideDecal
+    elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then return clearEmitter
+    elseif v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Light") then return disable
+    elseif v:IsA("SpecialMesh") then return clearSpecialMesh
+    elseif v:IsA("Explosion") then return shrinkExplosion
+    elseif Config.StripMemory then
+        if v:IsA("SurfaceAppearance") then return clearSurfaceAppearance
+        elseif v:IsA("Sound") then return clearSound
+        elseif v:IsA("Shirt") then return clearShirt
+        elseif v:IsA("Pants") then return clearPants
+        elseif v:IsA("ShirtGraphic") then return clearShirtGraphic
+        elseif v:IsA("Sky") then return clearSky
+        end
+    end
+    return false
+end
+
+local function optimizeObject(v)
+    local className = v.ClassName
+    local handler = classHandlers[className]
+    if handler == nil then
+        handler = resolveHandler(v)
+        classHandlers[className] = handler
+    end
+    if handler then pcall(handler, v) end
+end
+
+local function stripWorkspace()
+    local n = 0
+    for _, root in ipairs({ Workspace, Lighting, SoundService }) do
+        for _, v in ipairs(root:GetDescendants()) do
+            optimizeObject(v)
+            n += 1
+            if n % 500 == 0 then task.wait() end
+        end
+    end
+end
+
+if Config.StripMap then
+    task.spawn(stripWorkspace)
+end
+if Config.StripMemory then
+    pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
+end
+
+setRendering(false)
+if setfpscap then setfpscap(Config.HideFps) end
+
+----------------------------------------------------------------
+-- 2. CORE MODULES & ONE-TIME STARTUP CLEANUP
+----------------------------------------------------------------
+local CG = CoreGui or LocalPlayer:WaitForChild("PlayerGui")
 local Library = ReplicatedStorage:WaitForChild("Library", 15)
 local Client = Library and Library:WaitForChild("Client", 15)
 if not Client then
-    warn("[Mail Splitter] Failed to locate Client Library.")
+    warn("Failed to locate Client Library!")
     return
 end
 
-local Save
+local Network, Save
 for _ = 1, 10 do
     pcall(function()
+        Network = require(Client:WaitForChild("Network", 5))
         Save = require(Client:WaitForChild("Save", 5))
     end)
-    if Save then break end
+    if Network and Save then break end
     task.wait(1)
 end
-
-if not Save then
-    warn("[Mail Splitter] Failed to load Save module.")
+if not (Network and Save) then
+    warn("Failed to load Network/Save modules!")
     return
 end
 
-----------------------------------------------------------------
--- 2. HELPERS & INVENTORY ID CACHE
-----------------------------------------------------------------
-local cachedInventory = {} -- Pre-scanned list of { id, displayName, tier, category, total, normId, compactId }
+-- One-time startup enchant clear (slots 1-6) then equip configured highest-tier enchants
+task.spawn(function()
+    local NetworkFolder = ReplicatedStorage:WaitForChild("Network", 10)
+    if not NetworkFolder then return end
 
-local function connectTap(btn, callback)
-    local lastFire = 0
-    btn.Activated:Connect(function()
-        if not btn.Active then return end
-        local now = os.clock()
-        if now - lastFire < 0.15 then return end
-        lastFire = now
-        callback()
+    if Config.clearEnchants then
+        local ClearEvent = NetworkFolder:FindFirstChild("Enchants_ClearSlot")
+        if ClearEvent then
+            for i = 1, 6 do
+                pcall(function()
+                    ClearEvent:FireServer(i)
+                end)
+                task.wait(0.2)
+            end
+            task.wait(0.5)
+        end
+    end
+
+    if Config.autoEquipEnchants and type(Config.Enchants) == "table" then
+        local ok, data = pcall(Save.Get)
+        local enchants = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Enchant
+        if type(enchants) ~= "table" then return end
+
+        local targets = {}
+        local targetIndex = {}
+        for _, entry in ipairs(Config.Enchants) do
+            local rawName, count
+            if type(entry) == "string" then
+                rawName, count = entry, 1
+            elseif type(entry) == "table" then
+                rawName = entry.name or entry[1]
+                count = tonumber(entry.count or entry.amount or entry[2]) or 1
+            end
+            if type(rawName) == "string" and rawName ~= "" and count > 0 then
+                local key = rawName:lower()
+                if not targetIndex[key] then
+                    targetIndex[key] = #targets + 1
+                    targets[#targets + 1] = { key = key, count = count, books = {} }
+                else
+                    targets[targetIndex[key]].count += count
+                end
+            end
+        end
+
+        for uid, item in pairs(enchants) do
+            if type(item) == "table" and item.id then
+                local idx = targetIndex[tostring(item.id):lower()]
+                if idx then
+                    table.insert(targets[idx].books, {
+                        uid = uid,
+                        tier = tonumber(item.tn) or 1,
+                        amount = tonumber(item._am) or 1,
+                    })
+                end
+            end
+        end
+
+        local EquipEvent = NetworkFolder:FindFirstChild("Enchants_Equip")
+        if EquipEvent then
+            for _, target in ipairs(targets) do
+                table.sort(target.books, function(a, b) return a.tier > b.tier end)
+                local equipped = 0
+                for _, book in ipairs(target.books) do
+                    local toEquip = math.min(target.count - equipped, book.amount)
+                    for _ = 1, toEquip do
+                        pcall(function()
+                            EquipEvent:FireServer(book.uid)
+                        end)
+                        equipped += 1
+                        task.wait(0.2)
+                    end
+                    if equipped >= target.count then break end
+                end
+            end
+        end
+    end
+end)
+
+-- One-time startup pet deletion (deletes non-Cat pets once and stops)
+if Config.autoDeletePets then
+    task.spawn(function()
+        local ok, data = pcall(Save.Get)
+        local pets = ok and type(data) == "table" and type(data.Inventory) == "table" and data.Inventory.Pet
+        if type(pets) ~= "table" then return end
+
+        local toDelete = {}
+        for uid, pet in pairs(pets) do
+            if type(pet) == "table" and pet.id then
+                local name = tostring(pet.id)
+                if name ~= Config.KeepPet and not name:find("^Huge ") and not name:find("^Titanic ") then
+                    toDelete[uid] = pet._am or 1
+                end
+            end
+        end
+
+        if next(toDelete) then
+            local NetworkFolder = ReplicatedStorage:FindFirstChild("Network")
+            local Event = NetworkFolder and NetworkFolder:FindFirstChild("DT_Dispose")
+            if Event then
+                pcall(function()
+                    Event:InvokeServer(toDelete)
+                end)
+            end
+        end
     end)
 end
 
+local things = Workspace:WaitForChild("__THINGS", 10)
+local Breakables = things and things:WaitForChild("Breakables", 10)
+
+local function getHRP()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+----------------------------------------------------------------
+-- 3. STATE / TRACKING
+----------------------------------------------------------------
+local startTime = os.time()
+local lastInput = tick()
+local pinatasSpawned = 0
+local giftBagsGained = 0
+local largeGiftBagsGained = 0
+
+local inventory = {
+    pinataCount = 0,
+    diamonds = 0,
+    giftBagCount = 0,
+    largeGiftBagCount = 0,
+    pinataUid = nil,
+    flagUid = nil,
+    giftSends = {},
+}
+
+local hasBaseline = false
+local lastGift, lastLarge = 0, 0
+local mailed = { gift = 0, large = 0 }
+local cachedSaveData = nil
+
+UIS.InputBegan:Connect(function(_, gp) if not gp then lastInput = tick() end end)
+
+----------------------------------------------------------------
+-- 4. ONE-PASS INVENTORY SCAN
+----------------------------------------------------------------
+local FLAG_CATEGORIES = { "Misc", "Consumables", "Flag" }
+
+local function refreshInventory()
+    local ok, data = pcall(Save.Get)
+    if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then return end
+    cachedSaveData = data
+    local inv = data.Inventory
+
+    local pinataUid, flagUid
+    local pinatas, gift, large = 0, 0, 0
+    local giftSends = {}
+
+    for _, catName in ipairs(FLAG_CATEGORIES) do
+        local cat = inv[catName]
+        if type(cat) == "table" then
+            for uid, item in pairs(cat) do
+                if type(item) == "table" and item.id then
+                    local id = item.id
+                    if not flagUid and id == Config.TargetFlag then
+                        flagUid = uid
+                    end
+                    if catName == "Misc" then
+                        local amt = tonumber(item._am) or 1
+                        local idLower = tostring(id):lower()
+                        if idLower == "large gift bag" or idLower == "giant gift bag" then
+                            large += amt
+                            if amt >= Config.largeGiftThreshold then
+                                giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = id }
+                            end
+                        elseif idLower == "gift bag" then
+                            gift += amt
+                            if amt >= Config.giftBagThreshold then
+                                giftSends[#giftSends + 1] = { uid = uid, amt = amt, name = id }
+                            end
+                        elseif idLower == "mini pinata" then
+                            pinatas += amt
+                            pinataUid = pinataUid or uid
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local diamonds, fallback = 0, 0
+    if type(inv.Currency) == "table" then
+        for _, item in pairs(inv.Currency) do
+            if type(item) == "table" then
+                if item.id == "Diamonds" then
+                    diamonds += tonumber(item._am) or 0
+                elseif item.id == "Currency" then
+                    fallback += tonumber(item._am) or 0
+                end
+            end
+        end
+    end
+    if diamonds == 0 then diamonds = fallback end
+
+    if hasBaseline then
+        if gift > lastGift then giftBagsGained += gift - lastGift end
+        if large > lastLarge then largeGiftBagsGained += large - lastLarge end
+    end
+    hasBaseline = true
+    lastGift, lastLarge = gift, large
+
+    inventory.pinataCount = pinatas
+    inventory.diamonds = diamonds
+    inventory.giftBagCount = gift
+    inventory.largeGiftBagCount = large
+    inventory.pinataUid = pinataUid
+    inventory.flagUid = flagUid
+    inventory.giftSends = giftSends
+end
+
+local function findBigPets()
+    local list = {}
+    local pets = cachedSaveData and type(cachedSaveData.Inventory) == "table" and cachedSaveData.Inventory.Pet
+    if type(pets) ~= "table" then return list end
+    for uid, pet in pairs(pets) do
+        if type(pet) == "table" and pet.id then
+            local name = tostring(pet.id)
+            if name:find("^Huge ") or name:find("^Titanic ") then
+                list[#list + 1] = { uid = uid, name = name }
+            end
+        end
+    end
+    return list
+end
+
+----------------------------------------------------------------
+-- 5. EVENT-DRIVEN PINATA TRACKING
+----------------------------------------------------------------
+local activePinatas = {}
+
+local function trackBreakable(v)
+    if not v:IsA("Model") then return end
+    if v:GetAttribute("BreakableID") == "Pinata" then
+        activePinatas[v] = true
+    else
+        local conn
+        conn = v:GetAttributeChangedSignal("BreakableID"):Connect(function()
+            if v:GetAttribute("BreakableID") == "Pinata" then
+                activePinatas[v] = true
+            end
+            conn:Disconnect()
+        end)
+    end
+end
+
+if Breakables then
+    for _, v in ipairs(Breakables:GetChildren()) do trackBreakable(v) end
+    Breakables.ChildAdded:Connect(trackBreakable)
+    Breakables.ChildRemoved:Connect(function(v) activePinatas[v] = nil end)
+end
+
+----------------------------------------------------------------
+-- 6. FARM ZONE (cached)
+----------------------------------------------------------------
+local areaPart, areaKind
+local MAP_FOLDERS = { "Map", "Map2", "Map3" }
+
+local function findArea()
+    for _, name in ipairs(MAP_FOLDERS) do
+        local folder = Workspace:FindFirstChild(name)
+        local area = folder and folder:FindFirstChild(Config.AreaName)
+        if area then return area end
+    end
+    return nil
+end
+
+local function getAreaPart()
+    if areaPart and areaKind == "BREAK_ZONE" and areaPart:IsDescendantOf(Workspace) then
+        return areaPart
+    end
+    areaPart, areaKind = nil, nil
+
+    local area = findArea()
+    if not area then return nil end
+
+    local interact = area:FindFirstChild("INTERACT")
+    local zones = interact and interact:FindFirstChild("BREAK_ZONES")
+    local zone = zones and zones:FindFirstChild("BREAK_ZONE")
+    if zone then
+        areaPart, areaKind = zone, "BREAK_ZONE"
+        return areaPart
+    end
+
+    local persistent = area:FindFirstChild("PERSISTENT")
+    local tp = persistent and persistent:FindFirstChild("Teleport")
+    if tp then
+        areaPart, areaKind = tp, "TELEPORT"
+        return areaPart
+    end
+    return nil
+end
+
+----------------------------------------------------------------
+-- 7. ROLLING WINDOW & GOOGLE SHEETS
+----------------------------------------------------------------
+local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+local samples = {}
+
+local function bagTotals()
+    return inventory.giftBagCount + mailed.gift, inventory.largeGiftBagCount + mailed.large
+end
+
+local function recordSample()
+    if not hasBaseline then return end
+    local gift, large = bagTotals()
+    local now = os.clock()
+    samples[#samples + 1] = { t = now, gift = gift, large = large }
+    local windowStart = now - Config.RateWindowMin * 60
+    while samples[2] and samples[2].t <= windowStart do
+        table.remove(samples, 1)
+    end
+end
+
+local function windowRates()
+    local first = samples[1]
+    if not first then return 0, 0 end
+    local span = math.max(os.clock() - first.t, 1)
+    local gift, large = bagTotals()
+    return (gift - first.gift) / span * 60,
+           (large - first.large) / span * 60
+end
+
+local function sendToGoogleSheets()
+    local url = Config.GoogleSheetUrl
+    if not httpRequest or not url or url == "" or url:find("YOUR_") then return end
+    local elapsed = math.max(os.time() - startTime, 1)
+    local giftRate, largeRate = windowRates()
+    local function round1(n) return math.floor(n * 10 + 0.5) / 10 end
+
+    pcall(httpRequest, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({
+            account = LocalPlayer.Name,
+            pinatas = inventory.pinataCount,
+            largeBags = inventory.largeGiftBagCount,
+            giftBags = inventory.giftBagCount,
+            diamonds = inventory.diamonds,
+            largeRate = round1(largeRate),
+            giftRate = round1(giftRate),
+            uptime = math.floor(elapsed / 60),
+        }),
+    })
+end
+
+----------------------------------------------------------------
+-- 8. SLOW-JOB SCHEDULER
+----------------------------------------------------------------
+local jobs = {}
+local function every(interval, fn, firstDelay)
+    jobs[#jobs + 1] = {
+        interval = interval,
+        fn = fn,
+        nextRun = os.clock() + (firstDelay or 0),
+        running = false,
+    }
+end
+
+task.spawn(function()
+    while true do
+        local now = os.clock()
+        for _, job in ipairs(jobs) do
+            if not job.running and now >= job.nextRun then
+                job.running = true
+                job.nextRun = now + job.interval
+                task.spawn(function()
+                    pcall(job.fn)
+                    job.running = false
+                end)
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+every(Config.InventoryInterval, refreshInventory)
+
+if Config.StripMap then
+    every(Config.StripEverySec, stripWorkspace, Config.StripEverySec)
+end
+
+every(15, recordSample)
+every(180, sendToGoogleSheets, 8)
+
+every(1, function()
+    local hrp = getHRP()
+    local part = getAreaPart()
+    if hrp and part and (hrp.Position - part.Position).Magnitude > 20 then
+        hrp.CFrame = part.CFrame
+    end
+end)
+
+every(30, function()
+    for i = 1, 12 do
+        pcall(Network.Invoke, "Redeem Free Gift", i)
+        task.wait(0.2)
+    end
+end, 5)
+
+every(2, function()
+    local fruits = cachedSaveData and cachedSaveData.Inventory and cachedSaveData.Inventory.Fruit
+    if type(fruits) ~= "table" then return end
+    for fruitUID, itemData in pairs(fruits) do
+        if type(itemData) == "table" and (itemData.id == "Pineapple" or itemData.id == "Rainbow") then
+            local amount = tonumber(itemData._am) or 1
+            pcall(Network.Fire, "Fruits: Consume", fruitUID, amount)
+            task.wait(0.5)
+        end
+    end
+end, 3)
+
+local function isFlagInMyArea()
+    local flags = things and things:FindFirstChild("Flags")
+    local hrp = getHRP()
+    if not flags or not hrp then return false end
+    local pos = hrp.Position
+    for _, flag in ipairs(flags:GetChildren()) do
+        if flag:IsA("Model") and flag.PrimaryPart and (flag.PrimaryPart.Position - pos).Magnitude < 150 then
+            return true
+        end
+    end
+    return false
+end
+
+every(5, function()
+    if inventory.flagUid and not isFlagInMyArea() then
+        local ok = pcall(Network.Invoke, "FlexibleFlags_Consume", Config.TargetFlag, inventory.flagUid, nil)
+        if ok then task.wait(2) end
+    end
+end, 6)
+
+every(5, function()
+    if Config.autoClaimMail then
+        pcall(Network.Invoke, "Mailbox: Claim All")
+    end
+end, 4)
+
+every(10, function()
+    if not Config.autoSendMail then return end
+
+    for _, entry in ipairs(inventory.giftSends) do
+        local ok, sent = pcall(Network.Invoke, "Mailbox: Send", Config.mainUser, "", "Misc", entry.uid, entry.amt)
+        if ok and sent then
+            if entry.name:lower():find("large") or entry.name:lower():find("giant") then
+                mailed.large += entry.amt
+            else
+                mailed.gift += entry.amt
+            end
+        end
+        task.wait(1)
+    end
+
+    for _, pet in ipairs(findBigPets()) do
+        pcall(Network.Invoke, "Locking_SetLocked", pet.uid, false)
+        task.wait(1.2)
+        pcall(Network.Invoke, "Mailbox: Send", Config.mainUser, "Auto-Mailed Pet", "Pet", pet.uid, 1)
+        task.wait(1)
+    end
+end, 12)
+
+every(120, function()
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+    task.wait(0.1)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+
+    local hrp = getHRP()
+    if hrp then
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, 0.05)
+        task.wait(0.1)
+        hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, -0.05)
+    end
+    lastInput = tick()
+end, 120)
+
+----------------------------------------------------------------
+-- 9. LUCKY PIÑATA FARM CARD UI
+----------------------------------------------------------------
+if CG:FindFirstChild("AFK_Saver_UI") then CG.AFK_Saver_UI:Destroy() end
+if CG:FindFirstChild("AFK_Toggle_Btn") then CG.AFK_Toggle_Btn:Destroy() end
+
+local sf = Instance.new("ScreenGui")
+sf.Name = "AFK_Saver_UI"
+sf.ResetOnSpawn = false
+sf.IgnoreGuiInset = true
+sf.DisplayOrder = 100
+sf.Parent = CG
+
+-- Full-screen dark backdrop
+local bg = Instance.new("Frame")
+bg.Size = UDim2.new(1, 0, 1, 0)
+bg.BackgroundColor3 = Color3.fromRGB(16, 19, 23)
+bg.BorderSizePixel = 0
+bg.Parent = sf
+
+-- Centered responsive card container
+local container = Instance.new("Frame")
+container.AnchorPoint = Vector2.new(0.5, 0.5)
+container.Position = UDim2.new(0.5, 0, 0.48, 0)
+container.Size = UDim2.new(0.92, 0, 0.86, 0)
+container.BackgroundTransparency = 1
+container.Parent = bg
+
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MaxSize = Vector2.new(540, 620)
+sizeConstraint.Parent = container
+
+local layout = Instance.new("UIListLayout")
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+layout.VerticalAlignment = Enum.VerticalAlignment.Center
+layout.Padding = UDim.new(0, 8)
+layout.Parent = container
+
+local orderCounter = 0
+local function nextOrder()
+    orderCounter += 1
+    return orderCounter
+end
+
+-- Title: Lucky Piñata Farm
+local titleLabel = Instance.new("TextLabel")
+titleLabel.LayoutOrder = nextOrder()
+titleLabel.Size = UDim2.new(1, 0, 0, 38)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.Text = "Lucky Piñata Farm"
+titleLabel.TextColor3 = Color3.fromRGB(62, 224, 165)
+titleLabel.TextScaled = true
+titleLabel.Parent = container
+
+local titleConstraint = Instance.new("UITextSizeConstraint")
+titleConstraint.MaxTextSize = 24
+titleConstraint.MinTextSize = 15
+titleConstraint.Parent = titleLabel
+
+-- Glowing horizontal mint divider line
+local function createDivider()
+    local spacerTop = Instance.new("Frame")
+    spacerTop.LayoutOrder = nextOrder()
+    spacerTop.Size = UDim2.new(1, 0, 0, 2)
+    spacerTop.BackgroundTransparency = 1
+    spacerTop.Parent = container
+
+    local line = Instance.new("Frame")
+    line.LayoutOrder = nextOrder()
+    line.Size = UDim2.new(1, 0, 0, 2)
+    line.BorderSizePixel = 0
+    line.BackgroundColor3 = Color3.fromRGB(62, 224, 165)
+    line.Parent = container
+
+    local grad = Instance.new("UIGradient")
+    grad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0.0, 1.0),
+        NumberSequenceKeypoint.new(0.18, 0.2),
+        NumberSequenceKeypoint.new(0.5, 0.0),
+        NumberSequenceKeypoint.new(0.82, 0.2),
+        NumberSequenceKeypoint.new(1.0, 1.0),
+    })
+    grad.Parent = line
+
+    local spacerBottom = Instance.new("Frame")
+    spacerBottom.LayoutOrder = nextOrder()
+    spacerBottom.Size = UDim2.new(1, 0, 0, 2)
+    spacerBottom.BackgroundTransparency = 1
+    spacerBottom.Parent = container
+end
+
+-- Rounded dark stat bar with left label & right cyan value
+local function createStatRow(labelText)
+    local row = Instance.new("Frame")
+    row.LayoutOrder = nextOrder()
+    row.Size = UDim2.new(1, 0, 0, 36)
+    row.BackgroundColor3 = Color3.fromRGB(26, 31, 37)
+    row.BorderSizePixel = 0
+    row.Parent = container
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = row
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(38, 45, 54)
+    stroke.Thickness = 1
+    stroke.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.58, 0, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(205, 212, 220)
+    lbl.TextSize = 14
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local val = Instance.new("TextLabel")
+    val.Size = UDim2.new(0.42, -14, 1, 0)
+    val.Position = UDim2.new(0.58, 0, 0, 0)
+    val.BackgroundTransparency = 1
+    val.Font = Enum.Font.GothamBold
+    val.Text = "0"
+    val.TextColor3 = Color3.fromRGB(56, 232, 185)
+    val.TextSize = 15
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    val.Parent = row
+
+    return val
+end
+
+-- 1st Group: Inventory counts
+local valInvPinata = createStatRow("Piñatas (Inv)")
+local valInvLarge = createStatRow("Large Gift Bags (Inv)")
+local valInvGift = createStatRow("Gift Bags (Inv)")
+
+createDivider()
+
+-- 2nd Group: Per-minute obtained rates (last 10 minutes)
+local valRateLarge = createStatRow("Large Gift Bag Rate")
+local valRateGift = createStatRow("Gift Bag Rate")
+
+createDivider()
+
+-- 3rd Group: Total obtained in session
+local valTotLarge = createStatRow("Total Large Gift Bags")
+local valTotGift = createStatRow("Total Gift Bags")
+
+createDivider()
+
+-- 4th Group: Session time
+local valTimeSession = createStatRow("Time Session")
+
+-- Corner Toggle Button (always visible on top)
+local miniGui = Instance.new("ScreenGui")
+miniGui.Name = "AFK_Toggle_Btn"
+miniGui.ResetOnSpawn = false
+miniGui.IgnoreGuiInset = true
+miniGui.DisplayOrder = 105
+miniGui.Parent = CG
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.AnchorPoint = Vector2.new(1, 1)
+toggleBtn.Position = UDim2.new(1, -16, 1, -16)
+toggleBtn.Size = UDim2.new(0, 112, 0, 38)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(26, 31, 37)
+toggleBtn.TextColor3 = Color3.fromRGB(62, 224, 165)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Text = "Show Game"
+toggleBtn.Parent = miniGui
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 19)
+btnCorner.Parent = toggleBtn
+
+local btnStroke = Instance.new("UIStroke")
+btnStroke.Color = Color3.fromRGB(62, 224, 165)
+btnStroke.Thickness = 1.5
+btnStroke.Parent = toggleBtn
+
+local overlayShown = true
+local hiddenGuis = {}
+
+local function setGameUiVisible(visible)
+    if not Config.HideGameUI then return end
+    pcall(function()
+        StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, visible)
+        if visible then StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false) end
+    end)
+    if visible then
+        for gui in pairs(hiddenGuis) do
+            if gui.Parent then gui.Enabled = true end
+        end
+        table.clear(hiddenGuis)
+    else
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if not pg then return end
+        for _, gui in ipairs(pg:GetChildren()) do
+            if gui:IsA("ScreenGui") and gui.Enabled and gui ~= sf and gui ~= miniGui then
+                hiddenGuis[gui] = true
+                gui.Enabled = false
+            end
+        end
+    end
+end
+
+LocalPlayer:WaitForChild("PlayerGui").ChildAdded:Connect(function(gui)
+    if overlayShown and Config.HideGameUI and gui:IsA("ScreenGui") and gui ~= sf and gui ~= miniGui then
+        task.defer(function()
+            if overlayShown and gui.Parent and gui.Enabled then
+                hiddenGuis[gui] = true
+                gui.Enabled = false
+            end
+        end)
+    end
+end)
+
+toggleBtn.MouseButton1Click:Connect(function()
+    overlayShown = not overlayShown
+    bg.Visible = overlayShown
+    if overlayShown then
+        toggleBtn.Text = "Show Game"
+        toggleBtn.TextColor3 = Color3.fromRGB(62, 224, 165)
+        setGameUiVisible(false)
+        setRendering(false)
+        if setfpscap then setfpscap(Config.HideFps) end
+    else
+        toggleBtn.Text = "Hide Game"
+        toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        setGameUiVisible(true)
+        setRendering(true)
+        if setfpscap then setfpscap(Config.ShowFps) end
+    end
+end)
+
+setGameUiVisible(false)
+
 local function formatNumber(n)
-    local formatted = tostring(math.floor(n or 0))
+    n = math.floor(n or 0)
+    if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
+    if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if n >= 1e5 then return string.format("%.2fK", n / 1e3) end
+    local formatted = tostring(n)
     while true do
         local k
         formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", "%1,%2")
@@ -66,1341 +954,100 @@ local function formatNumber(n)
     return formatted
 end
 
-local function normalizeText(str)
-    return tostring(str or "")
-        :gsub("^%s+", "")
-        :gsub("%s+$", "")
-        :gsub("ñ", "n")
-        :gsub("Ñ", "n")
-        :lower()
-end
-
-local function getSearchNeedles(rawQuery)
-    local base = normalizeText(rawQuery)
-    if base == "" then return {} end
-
-    local needles = { base }
-    local seen = { [base] = true }
-
-    local function addNeedle(s)
-        if #s >= 2 and not seen[s] then
-            seen[s] = true
-            needles[#needles + 1] = s
-        end
-    end
-
-    if base:sub(-3) == "ies" and #base > 4 then
-        addNeedle(base:sub(1, -4) .. "y")
-    end
-    if base:sub(-2) == "es" and #base > 3 then
-        addNeedle(base:sub(1, -3))
-    end
-    if base:sub(-1) == "s" and #base > 2 then
-        addNeedle(base:sub(1, -2))
-    end
-
-    return needles
-end
-
-local function getInventoryTable()
-    local ok, data = pcall(Save.Get)
-    if not ok or type(data) ~= "table" or type(data.Inventory) ~= "table" then
-        ok, data = pcall(Save.Get, LocalPlayer)
-    end
-    if ok and type(data) == "table" and type(data.Inventory) == "table" then
-        return data.Inventory
-    end
-    return nil
-end
-
--- Scans the entire inventory on execution (and on refresh) and saves all item IDs + totals
--- For Currency, keeps Diamonds only (skips Coins and other currencies)
-local function scanAndCacheInventory()
-    local inv = getInventoryTable()
-    if not inv then
-        return false, 0
-    end
-
-    local grouped = {}
-
-    for catName, cat in pairs(inv) do
-        if type(cat) == "table" then
-            local isCurrencyCat = (normalizeText(catName) == "currency")
-            for _, item in pairs(cat) do
-                if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
-                    local rawId = item.id
-                    local normRawId = normalizeText(rawId)
-                    local allowed = (not isCurrencyCat) or (normRawId == "diamonds") or (normRawId == "diamond")
-
-                    if allowed then
-                        local amt = tonumber(item._am) or 1
-                        if amt > 0 then
-                            local tier = tonumber(item.tn)
-                            local displayName = tier and (rawId .. " (T" .. tostring(tier) .. ")") or rawId
-                            local key = catName .. "\0" .. rawId .. "\0" .. tostring(tier or "")
-
-                            local entry = grouped[key]
-                            if not entry then
-                                local normDisp = normalizeText(displayName)
-                                entry = {
-                                    id = rawId,
-                                    displayName = displayName,
-                                    tier = tier,
-                                    category = catName,
-                                    total = 0,
-                                    normId = normDisp,
-                                    compactId = normDisp:gsub("%s+", ""),
-                                }
-                                grouped[key] = entry
-                            end
-                            entry.total += amt
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local list = {}
-    for _, entry in pairs(grouped) do
-        list[#list + 1] = entry
-    end
-
-    table.sort(list, function(a, b)
-        if a.total ~= b.total then return a.total > b.total end
-        return a.displayName < b.displayName
-    end)
-
-    cachedInventory = list
-    return true, #list
-end
-
--- Filters the pre-saved cachedInventory based on what the user is typing
-local function filterCachedOptions(query, maxResults)
-    local needles = getSearchNeedles(query)
-    if #needles == 0 then
-        local top = {}
-        local limit = math.min(#cachedInventory, maxResults or 8)
-        for i = 1, limit do
-            top[i] = cachedInventory[i]
-        end
-        return top
-    end
-
-    local scored = {}
-    for _, item in ipairs(cachedInventory) do
-        local bestScore
-        for _, needle in ipairs(needles) do
-            local needleCompact = needle:gsub("%s+", "")
-            local s
-            if item.normId == needle or item.compactId == needleCompact then
-                s = 1
-            elseif item.normId:sub(1, #needle) == needle or item.compactId:sub(1, #needleCompact) == needleCompact then
-                s = 2
-            elseif item.normId:find(needle, 1, true) or item.compactId:find(needleCompact, 1, true) then
-                s = 3
-            end
-            if s and (not bestScore or s < bestScore) then
-                bestScore = s
-            end
-        end
-
-        if bestScore then
-            scored[#scored + 1] = { item = item, score = bestScore }
-        end
-    end
-
-    table.sort(scored, function(a, b)
-        if a.score ~= b.score then return a.score < b.score end
-        if a.item.total ~= b.item.total then return a.item.total > b.item.total end
-        return a.item.displayName < b.item.displayName
-    end)
-
-    local results = {}
-    local limit = math.min(#scored, maxResults or 10)
-    for i = 1, limit do
-        results[i] = scored[i].item
-    end
-    return results
-end
-
--- Live stack lookup right when MAIL is pressed
-local function getLiveStacks(category, itemId, tier)
-    local inv = getInventoryTable()
-    local cat = inv and inv[category]
-    if type(cat) ~= "table" then return {}, 0 end
-
-    local stacks = {}
-    local total = 0
-    for uid, item in pairs(cat) do
-        if type(item) == "table" and tostring(item.id) == itemId then
-            if tonumber(item.tn) == tier then
-                local amt = tonumber(item._am) or 1
-                if amt > 0 then
-                    total += amt
-                    stacks[#stacks + 1] = { uid = tostring(uid), amt = amt }
-                end
-            end
-        end
-    end
-
-    table.sort(stacks, function(a, b) return a.amt > b.amt end)
-    return stacks, total
-end
-
-----------------------------------------------------------------
--- 3. THEME & COMPACT CENTERED WINDOW
-----------------------------------------------------------------
-local Theme = {
-    WindowBg  = Color3.fromRGB(16, 17, 21),
-    TopbarBg  = Color3.fromRGB(20, 22, 27),
-    CardBg    = Color3.fromRGB(25, 28, 35),
-    ChipBg    = Color3.fromRGB(32, 37, 47),
-    ResultBg  = Color3.fromRGB(22, 26, 34),
-    InputBg   = Color3.fromRGB(18, 20, 25),
-    Border    = Color3.fromRGB(44, 49, 60),
-    Accent    = Color3.fromRGB(59, 130, 246),
-    Success   = Color3.fromRGB(52, 211, 153),
-    Warning   = Color3.fromRGB(251, 191, 36),
-    Danger    = Color3.fromRGB(248, 113, 113),
-    TextMain  = Color3.fromRGB(238, 241, 246),
-    TextSub   = Color3.fromRGB(145, 153, 168),
-}
-
-local UI_NAME = "PS99_MailSplitter_UI"
-local guiParent = (gethui and gethui()) or CoreGui or LocalPlayer:WaitForChild("PlayerGui")
-if guiParent:FindFirstChild(UI_NAME) then
-    guiParent[UI_NAME]:Destroy()
-end
-
-local gui = Instance.new("ScreenGui")
-gui.Name = UI_NAME
-gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-gui.DisplayOrder = 120
-gui.Parent = guiParent
-
-local TOPBAR_H = 32
-local FOOTER_H = 56
-local currentWinWidth = 440
-local currentCols = 2
-
-local window = Instance.new("Frame")
-window.AnchorPoint = Vector2.new(0.5, 0.5)
-window.Position = UDim2.new(0.5, 0, 0.5, 0)
-window.Size = UDim2.new(0, 440, 0, 290)
-window.BackgroundColor3 = Theme.WindowBg
-window.BorderSizePixel = 0
-window.ClipsDescendants = true
-window.Parent = gui
-Instance.new("UICorner", window).CornerRadius = UDim.new(0, 10)
-local winStroke = Instance.new("UIStroke", window)
-winStroke.Color = Theme.Border
-winStroke.Thickness = 1
-
--- Draggable re-open pill when minimized
-local reopenBtn = Instance.new("TextButton")
-reopenBtn.AnchorPoint = Vector2.new(0.5, 0)
-reopenBtn.Position = UDim2.new(0.5, 0, 0, 12)
-reopenBtn.Size = UDim2.new(0, 126, 0, 28)
-reopenBtn.BackgroundColor3 = Theme.TopbarBg
-reopenBtn.Font = Enum.Font.GothamBold
-reopenBtn.Text = "Mail Splitter"
-reopenBtn.TextColor3 = Theme.TextMain
-reopenBtn.TextSize = 12
-reopenBtn.Visible = false
-reopenBtn.Parent = gui
-Instance.new("UICorner", reopenBtn).CornerRadius = UDim.new(0, 14)
-local reopenStroke = Instance.new("UIStroke", reopenBtn)
-reopenStroke.Color = Theme.Accent
-reopenStroke.Thickness = 1.2
-
--- Topbar
-local topbar = Instance.new("Frame")
-topbar.Size = UDim2.new(1, 0, 0, TOPBAR_H)
-topbar.BackgroundColor3 = Theme.TopbarBg
-topbar.BorderSizePixel = 0
-topbar.Parent = window
-
-local topLine = Instance.new("Frame")
-topLine.Position = UDim2.new(0, 0, 1, -1)
-topLine.Size = UDim2.new(1, 0, 0, 1)
-topLine.BackgroundColor3 = Theme.Border
-topLine.BorderSizePixel = 0
-topLine.Parent = topbar
-
-local titleLbl = Instance.new("TextLabel")
-titleLbl.Position = UDim2.new(0, 10, 0, 0)
-titleLbl.Size = UDim2.new(1, -72, 1, 0)
-titleLbl.BackgroundTransparency = 1
-titleLbl.Font = Enum.Font.GothamBold
-titleLbl.Text = "PS99 Mail Splitter"
-titleLbl.TextColor3 = Theme.TextMain
-titleLbl.TextSize = 13
-titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
-titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-titleLbl.Parent = topbar
-
-local function makeTopBtn(offsetX, label)
-    local b = Instance.new("TextButton")
-    b.Position = UDim2.new(1, offsetX, 0.5, -10)
-    b.Size = UDim2.new(0, 22, 0, 20)
-    b.BackgroundColor3 = Theme.CardBg
-    b.Font = Enum.Font.GothamBold
-    b.Text = label
-    b.TextColor3 = Theme.TextSub
-    b.TextSize = 12
-    b.Parent = topbar
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
-    return b
-end
-
-local minBtn = makeTopBtn(-52, "-")
-local closeBtn = makeTopBtn(-26, "X")
-
--- Viewport helpers & clamping
-local function getViewportSize()
-    local abs = gui.AbsoluteSize
-    if abs.X > 0 and abs.Y > 0 then return abs end
-    local cam = Workspace.CurrentCamera
-    if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
-        return cam.ViewportSize
-    end
-    return Vector2.new(800, 600)
-end
-
-local function clampWindowPosition()
-    local vp = getViewportSize()
-    local w = window.AbsoluteSize.X
-    local h = window.AbsoluteSize.Y
-    local maxOffsetX = math.max(0, (vp.X - w) * 0.5 - 4)
-    local maxOffsetY = math.max(0, (vp.Y - h) * 0.5 - 4)
-    local cur = window.Position
-    window.Position = UDim2.new(
-        0.5, math.clamp(cur.X.Offset, -maxOffsetX, maxOffsetX),
-        0.5, math.clamp(cur.Y.Offset, -maxOffsetY, maxOffsetY)
-    )
-end
-
-local function clampPillPosition()
-    local vp = getViewportSize()
-    local pw = reopenBtn.AbsoluteSize.X
-    local ph = reopenBtn.AbsoluteSize.Y
-    local maxOffsetX = math.max(0, (vp.X - pw) * 0.5 - 6)
-    local maxY = math.max(6, vp.Y - ph - 6)
-    local cur = reopenBtn.Position
-    reopenBtn.Position = UDim2.new(
-        0.5, math.clamp(cur.X.Offset, -maxOffsetX, maxOffsetX),
-        0, math.clamp(cur.Y.Offset, 6, maxY)
-    )
-end
-
--- Dragging for Main Window (Mouse & Touch)
-do
-    local dragging, dragStart, startPos
-    topbar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = window.Position
-        end
-    end)
-    UIS.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - dragStart
-            window.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-            clampWindowPosition()
-        end
-    end)
-    UIS.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-end
-
--- Dragging + Tap-to-Reopen for Minimized Pill (Mouse & Touch)
-do
-    local activeInput = nil
-    local moved = false
-    local dragStart, startPos
-
-    reopenBtn.InputBegan:Connect(function(input)
-        if not activeInput and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-            activeInput = input
-            moved = false
-            dragStart = input.Position
-            startPos = reopenBtn.Position
-        end
-    end)
-
-    UIS.InputChanged:Connect(function(input)
-        if activeInput and (input == activeInput or input.UserInputType == Enum.UserInputType.MouseMovement) then
-            local delta = input.Position - dragStart
-            if delta.Magnitude > 6 then
-                moved = true
-            end
-            if moved then
-                reopenBtn.Position = UDim2.new(
-                    startPos.X.Scale, startPos.X.Offset + delta.X,
-                    startPos.Y.Scale, startPos.Y.Offset + delta.Y
-                )
-                clampPillPosition()
-            end
-        end
-    end)
-
-    UIS.InputEnded:Connect(function(input)
-        if input == activeInput then
-            activeInput = nil
-            if not moved then
-                reopenBtn.Visible = false
-                window.Visible = true
-            end
-        end
-    end)
-end
-
-----------------------------------------------------------------
--- 4. SCROLLABLE BODY + FIXED BOTTOM MAIL FOOTER
-----------------------------------------------------------------
-local scrollBody = Instance.new("ScrollingFrame")
-scrollBody.Position = UDim2.new(0, 0, 0, TOPBAR_H)
-scrollBody.Size = UDim2.new(1, 0, 1, -(TOPBAR_H + FOOTER_H))
-scrollBody.BackgroundTransparency = 1
-scrollBody.BorderSizePixel = 0
-scrollBody.ScrollBarThickness = 4
-scrollBody.ScrollBarImageColor3 = Theme.Accent
-scrollBody.CanvasSize = UDim2.new(0, 0, 0, 0)
-scrollBody.Parent = window
-
-local bodyPad = Instance.new("UIPadding", scrollBody)
-bodyPad.PaddingTop = UDim.new(0, 8)
-bodyPad.PaddingBottom = UDim.new(0, 10)
-bodyPad.PaddingLeft = UDim.new(0, 10)
-bodyPad.PaddingRight = UDim.new(0, 10)
-
-local bodyLayout = Instance.new("UIListLayout", scrollBody)
-bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
-bodyLayout.Padding = UDim.new(0, 6)
-
-local function syncCanvasSize()
-    local totalH = 18
-    local visibleCount = 0
-    for _, child in ipairs(scrollBody:GetChildren()) do
-        if child:IsA("GuiObject") and child.Visible then
-            totalH += child.Size.Y.Offset
-            visibleCount += 1
-        end
-    end
-    if visibleCount > 1 then
-        totalH += (visibleCount - 1) * 6
-    end
-    local layoutH = bodyLayout.AbsoluteContentSize.Y + 20
-    scrollBody.CanvasSize = UDim2.new(0, 0, 0, math.max(totalH, layoutH))
-end
-bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvasSize)
-
-local function scrollToBottom()
-    syncCanvasSize()
-    local viewH = scrollBody.AbsoluteWindowSize.Y
-    local canvasH = scrollBody.CanvasSize.Y.Offset
-    if canvasH > viewH and viewH > 0 then
-        scrollBody.CanvasPosition = Vector2.new(0, canvasH - viewH)
-    end
-end
-
--- Fixed Footer at the very bottom with MAIL button
-local footer = Instance.new("Frame")
-footer.Position = UDim2.new(0, 0, 1, -FOOTER_H)
-footer.Size = UDim2.new(1, 0, 0, FOOTER_H)
-footer.BackgroundColor3 = Theme.TopbarBg
-footer.BorderSizePixel = 0
-footer.Parent = window
-
-local footLine = Instance.new("Frame")
-footLine.Size = UDim2.new(1, 0, 0, 1)
-footLine.BackgroundColor3 = Theme.Border
-footLine.BorderSizePixel = 0
-footLine.Parent = footer
-
-local statusLbl = Instance.new("TextLabel")
-statusLbl.Position = UDim2.new(0, 10, 0, 3)
-statusLbl.Size = UDim2.new(1, -20, 0, 14)
-statusLbl.BackgroundTransparency = 1
-statusLbl.Font = Enum.Font.GothamMedium
-statusLbl.Text = "Status: Scanning inventory..."
-statusLbl.TextColor3 = Theme.TextSub
-statusLbl.TextSize = 10
-statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
-statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-statusLbl.Parent = footer
-
-local mailBtn = Instance.new("TextButton")
-mailBtn.Position = UDim2.new(0, 10, 0, 20)
-mailBtn.Size = UDim2.new(1, -20, 0, 30)
-mailBtn.BackgroundColor3 = Theme.ChipBg
-mailBtn.Font = Enum.Font.GothamBold
-mailBtn.Text = "MAIL"
-mailBtn.TextColor3 = Theme.TextSub
-mailBtn.TextSize = 13
-mailBtn.Active = false
-mailBtn.AutoButtonColor = false
-mailBtn.Parent = footer
-Instance.new("UICorner", mailBtn).CornerRadius = UDim.new(0, 7)
-
-----------------------------------------------------------------
--- 5. USERNAMES SECTION
-----------------------------------------------------------------
-local userHeader = Instance.new("TextLabel")
-userHeader.LayoutOrder = 1
-userHeader.Size = UDim2.new(1, 0, 0, 16)
-userHeader.BackgroundTransparency = 1
-userHeader.Font = Enum.Font.GothamBold
-userHeader.Text = "Usernames"
-userHeader.TextColor3 = Theme.TextMain
-userHeader.TextSize = 12
-userHeader.TextXAlignment = Enum.TextXAlignment.Left
-userHeader.Parent = scrollBody
-
-local userInputRow = Instance.new("Frame")
-userInputRow.LayoutOrder = 2
-userInputRow.Size = UDim2.new(1, 0, 0, 30)
-userInputRow.BackgroundColor3 = Theme.CardBg
-userInputRow.BorderSizePixel = 0
-userInputRow.Parent = scrollBody
-Instance.new("UICorner", userInputRow).CornerRadius = UDim.new(0, 7)
-local uRowStroke = Instance.new("UIStroke", userInputRow)
-uRowStroke.Color = Theme.Border
-uRowStroke.Thickness = 1
-
-local userBox = Instance.new("TextBox")
-userBox.Position = UDim2.new(0, 8, 0, 0)
-userBox.Size = UDim2.new(1, -54, 1, 0)
-userBox.BackgroundTransparency = 1
-userBox.ClearTextOnFocus = false
-userBox.Font = Enum.Font.GothamMedium
-userBox.PlaceholderText = "Enter username..."
-userBox.PlaceholderColor3 = Theme.TextSub
-userBox.Text = ""
-userBox.TextColor3 = Theme.TextMain
-userBox.TextSize = 12
-userBox.TextXAlignment = Enum.TextXAlignment.Left
-userBox.Parent = userInputRow
-
-local addUserBtn = Instance.new("TextButton")
-addUserBtn.Position = UDim2.new(1, -42, 0.5, -11)
-addUserBtn.Size = UDim2.new(0, 36, 0, 22)
-addUserBtn.BackgroundColor3 = Theme.Accent
-addUserBtn.Font = Enum.Font.GothamBold
-addUserBtn.Text = "Add"
-addUserBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-addUserBtn.TextSize = 11
-addUserBtn.ZIndex = 2
-addUserBtn.Parent = userInputRow
-Instance.new("UICorner", addUserBtn).CornerRadius = UDim.new(0, 5)
-
-local recipientsHolder = Instance.new("Frame")
-recipientsHolder.LayoutOrder = 3
-recipientsHolder.Size = UDim2.new(1, 0, 0, 0)
-recipientsHolder.Visible = false
-recipientsHolder.BackgroundTransparency = 1
-recipientsHolder.Parent = scrollBody
-
-local recipientGrid = Instance.new("UIGridLayout", recipientsHolder)
-recipientGrid.SortOrder = Enum.SortOrder.LayoutOrder
-recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
-recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
-
-----------------------------------------------------------------
--- 6. INVENTORY SECTION (Cached ID Autocomplete + Queued Items)
-----------------------------------------------------------------
-local divider = Instance.new("Frame")
-divider.LayoutOrder = 4
-divider.Size = UDim2.new(1, 0, 0, 1)
-divider.BackgroundColor3 = Theme.Border
-divider.BorderSizePixel = 0
-divider.Parent = scrollBody
-
-local invHeader = Instance.new("TextLabel")
-invHeader.LayoutOrder = 5
-invHeader.Size = UDim2.new(1, 0, 0, 16)
-invHeader.BackgroundTransparency = 1
-invHeader.Font = Enum.Font.GothamBold
-invHeader.Text = "Inventory"
-invHeader.TextColor3 = Theme.TextMain
-invHeader.TextSize = 12
-invHeader.TextXAlignment = Enum.TextXAlignment.Left
-invHeader.Parent = scrollBody
-
-local searchRow = Instance.new("Frame")
-searchRow.LayoutOrder = 6
-searchRow.Size = UDim2.new(1, 0, 0, 30)
-searchRow.BackgroundColor3 = Theme.CardBg
-searchRow.BorderSizePixel = 0
-searchRow.Parent = scrollBody
-Instance.new("UICorner", searchRow).CornerRadius = UDim.new(0, 7)
-local sRowStroke = Instance.new("UIStroke", searchRow)
-sRowStroke.Color = Theme.Border
-sRowStroke.Thickness = 1
-
-local searchBox = Instance.new("TextBox")
-searchBox.Position = UDim2.new(0, 8, 0, 0)
-searchBox.Size = UDim2.new(1, -86, 1, 0)
-searchBox.BackgroundTransparency = 1
-searchBox.ClearTextOnFocus = false
-searchBox.Font = Enum.Font.GothamMedium
-searchBox.PlaceholderText = "Type to filter scanned IDs..."
-searchBox.PlaceholderColor3 = Theme.TextSub
-searchBox.Text = ""
-searchBox.TextColor3 = Theme.TextMain
-searchBox.TextSize = 12
-searchBox.TextXAlignment = Enum.TextXAlignment.Left
-searchBox.Parent = searchRow
-
-local rescanBtn = Instance.new("TextButton")
-rescanBtn.Position = UDim2.new(1, -74, 0.5, -11)
-rescanBtn.Size = UDim2.new(0, 24, 0, 22)
-rescanBtn.BackgroundColor3 = Theme.ChipBg
-rescanBtn.Font = Enum.Font.GothamBold
-rescanBtn.Text = "↻"
-rescanBtn.TextColor3 = Theme.TextMain
-rescanBtn.TextSize = 13
-rescanBtn.ZIndex = 2
-rescanBtn.Parent = searchRow
-Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 5)
-
-local searchBtn = Instance.new("TextButton")
-searchBtn.Position = UDim2.new(1, -46, 0.5, -11)
-searchBtn.Size = UDim2.new(0, 40, 0, 22)
-searchBtn.BackgroundColor3 = Theme.Accent
-searchBtn.Font = Enum.Font.GothamBold
-searchBtn.Text = "Add"
-searchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-searchBtn.TextSize = 11
-searchBtn.ZIndex = 2
-searchBtn.Parent = searchRow
-Instance.new("UICorner", searchBtn).CornerRadius = UDim.new(0, 5)
-
--- Matching options container directly below search bar
-local resultsHolder = Instance.new("Frame")
-resultsHolder.LayoutOrder = 7
-resultsHolder.Size = UDim2.new(1, 0, 0, 0)
-resultsHolder.Visible = false
-resultsHolder.BackgroundTransparency = 1
-resultsHolder.Parent = scrollBody
-
-local resultsLayout = Instance.new("UIListLayout", resultsHolder)
-resultsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-resultsLayout.Padding = UDim.new(0, 4)
-
-local hintLbl = Instance.new("TextLabel")
-hintLbl.LayoutOrder = 8
-hintLbl.Size = UDim2.new(1, 0, 0, 14)
-hintLbl.BackgroundTransparency = 1
-hintLbl.Font = Enum.Font.Gotham
-hintLbl.Text = "Type ALL to mail all (case-insensitive) • Remainder stays in inv"
-hintLbl.TextColor3 = Theme.TextSub
-hintLbl.TextSize = 10
-hintLbl.TextTruncate = Enum.TextTruncate.AtEnd
-hintLbl.TextXAlignment = Enum.TextXAlignment.Left
-hintLbl.Parent = scrollBody
-
-local itemsHolder = Instance.new("Frame")
-itemsHolder.LayoutOrder = 9
-itemsHolder.Size = UDim2.new(1, 0, 0, 0)
-itemsHolder.Visible = false
-itemsHolder.BackgroundTransparency = 1
-itemsHolder.Parent = scrollBody
-
-local itemsLayout = Instance.new("UIListLayout", itemsHolder)
-itemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-itemsLayout.Padding = UDim.new(0, 6)
-
-----------------------------------------------------------------
--- 7. DIRECT HEIGHT SYNC & RESPONSIVE SIZING ENGINE
-----------------------------------------------------------------
-local recipients = {}
-local queuedItems = {}
-local isMailing = false
-
-local function syncRecipientsHeight()
-    local count = #recipients
-    if count == 0 then
-        recipientsHolder.Size = UDim2.new(1, 0, 0, 0)
-        recipientsHolder.Visible = false
-    else
-        local rows = math.ceil(count / currentCols)
-        local h = rows * 26 + math.max(0, rows - 1) * 5
-        recipientsHolder.Size = UDim2.new(1, 0, 0, h)
-        recipientsHolder.Visible = true
-    end
-    syncCanvasSize()
-end
-
-local function syncResultsHeight(rowCount, rowHeight)
-    if not rowCount or rowCount <= 0 then
-        resultsHolder.Size = UDim2.new(1, 0, 0, 0)
-        resultsHolder.Visible = false
-    else
-        local h = rowCount * rowHeight + math.max(0, rowCount - 1) * 4
-        resultsHolder.Size = UDim2.new(1, 0, 0, h)
-        resultsHolder.Visible = true
-    end
-    syncCanvasSize()
-end
-
-local function syncItemsHeight()
-    local count = #queuedItems
-    if count == 0 then
-        itemsHolder.Size = UDim2.new(1, 0, 0, 0)
-        itemsHolder.Visible = false
-    else
-        local h = count * 46 + math.max(0, count - 1) * 6
-        itemsHolder.Size = UDim2.new(1, 0, 0, h)
-        itemsHolder.Visible = true
-    end
-    syncCanvasSize()
-end
-
-local function applyItemRowResponsiveness(entry, winWidth)
-    local compact = winWidth < 380
-    local boxW = compact and 78 or 104
-    local rightReserved = boxW + 40
-
-    entry.nameLbl.Size = UDim2.new(1, -rightReserved, 0, 15)
-    entry.totalLbl.Size = UDim2.new(1, -rightReserved, 0, 13)
-    entry.splitLbl.Size = UDim2.new(1, -rightReserved, 0, 12)
-
-    entry.amtBox.Position = UDim2.new(1, -(boxW + 32), 0.5, -12)
-    entry.amtBox.Size = UDim2.new(0, boxW, 0, 24)
-    entry.amtBox.TextSize = compact and 10 or 11
-end
-
-local function updateResponsiveLayout()
-    local vp = getViewportSize()
-
-    local targetW = math.clamp(math.floor(vp.X * 0.68), 235, 460)
-    local targetH = math.clamp(math.floor(vp.Y * 0.64), 195, 300)
-    currentWinWidth = targetW
-    window.Size = UDim2.new(0, targetW, 0, targetH)
-
-    if targetW >= 420 then
-        currentCols = 3
-        recipientGrid.CellSize = UDim2.new(0.32, 0, 0, 26)
-        recipientGrid.CellPadding = UDim2.new(0.02, 0, 0, 5)
-    elseif targetW >= 290 then
-        currentCols = 2
-        recipientGrid.CellSize = UDim2.new(0.485, 0, 0, 26)
-        recipientGrid.CellPadding = UDim2.new(0.03, 0, 0, 5)
-    else
-        currentCols = 1
-        recipientGrid.CellSize = UDim2.new(1, 0, 0, 26)
-        recipientGrid.CellPadding = UDim2.new(0, 0, 0, 5)
-    end
-
-    for _, entry in ipairs(queuedItems) do
-        applyItemRowResponsiveness(entry, targetW)
-    end
-
-    syncRecipientsHeight()
-    syncItemsHeight()
-    clampWindowPosition()
-    clampPillPosition()
-end
-
-gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateResponsiveLayout)
-
-local camConn
-local function bindCameraViewport()
-    if camConn then camConn:Disconnect() end
-    local cam = Workspace.CurrentCamera
-    if cam then
-        camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveLayout)
-    end
-end
-Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-    bindCameraViewport()
-    updateResponsiveLayout()
+-- Update UI values every second while overlay is shown
+every(1, function()
+    if not (bg.Visible and sf.Parent) then return end
+
+    local el = os.time() - startTime
+    local h, m, s = math.floor(el / 3600), math.floor((el % 3600) / 60), el % 60
+    local giftRate, largeRate = windowRates()
+
+    -- 1st Group: Inventory
+    valInvPinata.Text = formatNumber(inventory.pinataCount)
+    valInvLarge.Text = formatNumber(inventory.largeGiftBagCount)
+    valInvGift.Text = formatNumber(inventory.giftBagCount)
+
+    -- 2nd Group: Obtained per minute (last 10 minutes)
+    valRateLarge.Text = string.format("%.1f/min", largeRate)
+    valRateGift.Text = string.format("%.1f/min", giftRate)
+
+    -- 3rd Group: Total obtained in session
+    valTotLarge.Text = formatNumber(largeGiftBagsGained)
+    valTotGift.Text = formatNumber(giftBagsGained)
+
+    -- 4th Group: Session time
+    valTimeSession.Text = string.format("%02d:%02d:%02d", h, m, s)
 end)
-bindCameraViewport()
-updateResponsiveLayout()
-window.Position = UDim2.new(0.5, 0, 0.5, 0)
 
 ----------------------------------------------------------------
--- 8. STATE MANAGEMENT & INTERACTIONS
+-- 10. LOOTBAGS / ORBS
 ----------------------------------------------------------------
-local function setStatus(msg, color)
-    statusLbl.Text = "Status: " .. msg
-    statusLbl.TextColor3 = color or Theme.TextSub
-end
-
-local function resolveMailAmount(rawText, totalInInv)
-    local trimmed = tostring(rawText or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub(",", "")
-    if trimmed:lower() == "all" then
-        return totalInInv
-    end
-    local num = math.floor(tonumber(trimmed) or 0)
-    if num <= 0 then return 0 end
-    return math.min(num, totalInInv)
-end
-
--- Requires at least 1 recipient, at least 1 queued item, and a valid quantity (>= 1 per user) on every queued item
-local function canMail()
-    if isMailing then return false end
-    local userCount = #recipients
-    if userCount == 0 or #queuedItems == 0 then
-        return false
-    end
-    for _, entry in ipairs(queuedItems) do
-        local toMail = resolveMailAmount(entry.amtBox.Text, entry.total)
-        if math.floor(toMail / userCount) <= 0 then
-            return false
+local lootbags = things and things:FindFirstChild("Lootbags")
+if lootbags then
+    lootbags.ChildAdded:Connect(function(lootbag)
+        task.wait()
+        if lootbag then
+            pcall(Network.Fire, "Lootbags_Claim", { lootbag.Name })
         end
-    end
-    return true
+    end)
 end
 
-local function updateMailButtonState()
-    if isMailing then
-        mailBtn.Text = "MAILING..."
-        mailBtn.BackgroundColor3 = Theme.ChipBg
-        mailBtn.TextColor3 = Theme.TextSub
-        mailBtn.Active = false
-        mailBtn.AutoButtonColor = false
-        return
-    end
+pcall(function()
+    Network.Fired("Orbs: Create"):Connect(function(infoTable)
+        local orbs = table.create(#infoTable)
+        for _, v in ipairs(infoTable) do orbs[#orbs + 1] = v.id end
+        Network.Fire("Orbs: Collect", orbs)
+    end)
+end)
 
-    local ready = canMail()
-    mailBtn.Text = "MAIL"
-    mailBtn.Active = ready
-    mailBtn.AutoButtonColor = ready
-    if ready then
-        mailBtn.BackgroundColor3 = Theme.Accent
-        mailBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    else
-        mailBtn.BackgroundColor3 = Theme.ChipBg
-        mailBtn.TextColor3 = Theme.TextSub
-    end
-end
+----------------------------------------------------------------
+-- 11. FARM LOOP: damage + spawn
+----------------------------------------------------------------
+local lastSpawn = 0
+local lastDamage = os.clock()
+task.spawn(function()
+    while true do
+        task.wait()
 
-local function refreshAllSplitPreviews()
-    local userCount = #recipients
-    for _, entry in ipairs(queuedItems) do
-        entry.totalLbl.Text = string.format("In Inv: %s (%s)", formatNumber(entry.total), entry.category)
-        local toMail = resolveMailAmount(entry.amtBox.Text, entry.total)
-
-        if userCount == 0 then
-            entry.splitLbl.Text = string.format("To Mail: %s • Add users above", formatNumber(toMail))
-            entry.splitLbl.TextColor3 = Theme.TextSub
-        elseif toMail <= 0 then
-            entry.splitLbl.Text = "Enter amount or ALL"
-            entry.splitLbl.TextColor3 = Theme.Warning
-        else
-            local perUser = math.floor(toMail / userCount)
-            local kept = entry.total - (perUser * userCount)
-            if perUser <= 0 then
-                entry.splitLbl.Text = string.format("Too low for %d users (Kept: %s)", userCount, formatNumber(entry.total))
-                entry.splitLbl.TextColor3 = Theme.Danger
+        local hrp = getHRP()
+        if hrp then
+            local now = os.clock()
+            local hits = math.floor((now - lastDamage) / Config.DamageInterval)
+            if hits > Config.MaxHitsPerFrame then
+                hits = Config.MaxHitsPerFrame
+                lastDamage = now
             else
-                entry.splitLbl.Text = string.format(
-                    "%d users -> %s each | Kept: %s",
-                    userCount, formatNumber(perUser), formatNumber(kept)
-                )
-                entry.splitLbl.TextColor3 = Theme.Success
+                lastDamage += hits * Config.DamageInterval
             end
-        end
-    end
-    updateMailButtonState()
-end
 
-local function rebuildRecipientChips()
-    for _, child in ipairs(recipientsHolder:GetChildren()) do
-        if child:IsA("GuiObject") then
-            child:Destroy()
-        end
-    end
+            local pos = hrp.Position
+            local nearbyActive = false
 
-    for idx, username in ipairs(recipients) do
-        local chip = Instance.new("TextButton")
-        chip.LayoutOrder = idx
-        chip.BackgroundColor3 = Theme.ChipBg
-        chip.Font = Enum.Font.GothamMedium
-        chip.Text = username .. "  X"
-        chip.TextColor3 = Theme.TextMain
-        chip.TextSize = 11
-        chip.TextTruncate = Enum.TextTruncate.AtEnd
-        chip.Parent = recipientsHolder
-        Instance.new("UICorner", chip).CornerRadius = UDim.new(0, 5)
-        local cStroke = Instance.new("UIStroke", chip)
-        cStroke.Color = Theme.Border
-        cStroke.Thickness = 1
-
-        connectTap(chip, function()
-            if isMailing then return end
-            table.remove(recipients, idx)
-            rebuildRecipientChips()
-            refreshAllSplitPreviews()
-            setStatus("Removed " .. username, Theme.TextSub)
-        end)
-    end
-
-    syncRecipientsHeight()
-    refreshAllSplitPreviews()
-end
-
-local function addRecipient(rawName)
-    if isMailing then return end
-    local clean = tostring(rawName or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if clean == "" then return end
-
-    local key = clean:lower()
-    if key == LocalPlayer.Name:lower() then
-        setStatus("Cannot add your own username.", Theme.Warning)
-        return
-    end
-
-    for _, existing in ipairs(recipients) do
-        if existing:lower() == key then
-            setStatus(clean .. " is already in the list.", Theme.Warning)
-            userBox.Text = ""
-            return
-        end
-    end
-
-    recipients[#recipients + 1] = clean
-    userBox.Text = ""
-    rebuildRecipientChips()
-    setStatus("Added recipient: " .. clean, Theme.Success)
-end
-
-local function clearSearchResults()
-    for _, child in ipairs(resultsHolder:GetChildren()) do
-        if child:IsA("GuiObject") then
-            child:Destroy()
-        end
-    end
-    syncResultsHeight(0, 25)
-end
-
-local renderMatchingOptions
-local lastRenderedQuery = nil
-
-local function addQueuedItem(found)
-    if isMailing or not found then return end
-
-    searchBox.Text = ""
-    lastRenderedQuery = nil
-
-    for _, existing in ipairs(queuedItems) do
-        if existing.id == found.id and existing.category == found.category and existing.tier == found.tier then
-            existing.total = found.total
-            refreshAllSplitPreviews()
-            renderMatchingOptions(true)
-            setStatus("Updated " .. found.displayName .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
-            scrollToBottom()
-            return
-        end
-    end
-
-    local row = Instance.new("Frame")
-    row.LayoutOrder = #queuedItems + 1
-    row.Size = UDim2.new(1, 0, 0, 46)
-    row.BackgroundColor3 = Theme.CardBg
-    row.BorderSizePixel = 0
-    row.Parent = itemsHolder
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
-    local rStroke = Instance.new("UIStroke", row)
-    rStroke.Color = Theme.Border
-    rStroke.Thickness = 1
-
-    local nameLbl = Instance.new("TextLabel")
-    nameLbl.Position = UDim2.new(0, 8, 0, 4)
-    nameLbl.Size = UDim2.new(1, -144, 0, 15)
-    nameLbl.BackgroundTransparency = 1
-    nameLbl.Font = Enum.Font.GothamBold
-    nameLbl.Text = found.displayName
-    nameLbl.TextColor3 = Theme.TextMain
-    nameLbl.TextSize = 12
-    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-    nameLbl.Parent = row
-
-    local totalLbl = Instance.new("TextLabel")
-    totalLbl.Position = UDim2.new(0, 8, 0, 19)
-    totalLbl.Size = UDim2.new(1, -144, 0, 13)
-    totalLbl.BackgroundTransparency = 1
-    totalLbl.Font = Enum.Font.GothamMedium
-    totalLbl.Text = string.format("In Inv: %s (%s)", formatNumber(found.total), found.category)
-    totalLbl.TextColor3 = Theme.Accent
-    totalLbl.TextSize = 10
-    totalLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    totalLbl.TextXAlignment = Enum.TextXAlignment.Left
-    totalLbl.Parent = row
-
-    local splitLbl = Instance.new("TextLabel")
-    splitLbl.Position = UDim2.new(0, 8, 0, 31)
-    splitLbl.Size = UDim2.new(1, -144, 0, 12)
-    splitLbl.BackgroundTransparency = 1
-    splitLbl.Font = Enum.Font.Gotham
-    splitLbl.Text = ""
-    splitLbl.TextColor3 = Theme.TextSub
-    splitLbl.TextSize = 9
-    splitLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    splitLbl.TextXAlignment = Enum.TextXAlignment.Left
-    splitLbl.Parent = row
-
-    local amtBox = Instance.new("TextBox")
-    amtBox.Position = UDim2.new(1, -136, 0.5, -12)
-    amtBox.Size = UDim2.new(0, 104, 0, 24)
-    amtBox.BackgroundColor3 = Theme.InputBg
-    amtBox.BorderSizePixel = 0
-    amtBox.ClearTextOnFocus = false
-    amtBox.Font = Enum.Font.GothamBold
-    amtBox.PlaceholderText = "Amount / ALL"
-    amtBox.PlaceholderColor3 = Theme.TextSub
-    amtBox.Text = ""
-    amtBox.TextColor3 = Theme.TextMain
-    amtBox.TextSize = 11
-    amtBox.Parent = row
-    Instance.new("UICorner", amtBox).CornerRadius = UDim.new(0, 5)
-    local aStroke = Instance.new("UIStroke", amtBox)
-    aStroke.Color = Theme.Border
-    aStroke.Thickness = 1
-
-    local removeBtn = Instance.new("TextButton")
-    removeBtn.Position = UDim2.new(1, -28, 0.5, -10)
-    removeBtn.Size = UDim2.new(0, 22, 0, 20)
-    removeBtn.BackgroundColor3 = Theme.ChipBg
-    removeBtn.Font = Enum.Font.GothamBold
-    removeBtn.Text = "X"
-    removeBtn.TextColor3 = Theme.Danger
-    removeBtn.TextSize = 11
-    removeBtn.Parent = row
-    Instance.new("UICorner", removeBtn).CornerRadius = UDim.new(0, 5)
-
-    local entry = {
-        id = found.id,
-        displayName = found.displayName,
-        tier = found.tier,
-        category = found.category,
-        total = found.total,
-        rowFrame = row,
-        nameLbl = nameLbl,
-        totalLbl = totalLbl,
-        splitLbl = splitLbl,
-        amtBox = amtBox,
-        lastAmtText = "",
-    }
-    queuedItems[#queuedItems + 1] = entry
-    applyItemRowResponsiveness(entry, currentWinWidth)
-
-    amtBox.FocusLost:Connect(function()
-        local raw = amtBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):gsub(",", "")
-        if raw:lower() == "all" then
-            amtBox.Text = tostring(entry.total)
-        elseif raw ~= "" then
-            local n = math.floor(tonumber(raw) or 0)
-            if n > entry.total then
-                amtBox.Text = tostring(entry.total)
-            elseif n > 0 then
-                amtBox.Text = tostring(n)
-            end
-        end
-        entry.lastAmtText = amtBox.Text
-        refreshAllSplitPreviews()
-    end)
-
-    amtBox:GetPropertyChangedSignal("Text"):Connect(function()
-        entry.lastAmtText = amtBox.Text
-        refreshAllSplitPreviews()
-    end)
-
-    connectTap(removeBtn, function()
-        if isMailing then return end
-        for i, item in ipairs(queuedItems) do
-            if item == entry then
-                table.remove(queuedItems, i)
-                break
-            end
-        end
-        row:Destroy()
-        syncItemsHeight()
-        refreshAllSplitPreviews()
-        renderMatchingOptions(true)
-    end)
-
-    syncItemsHeight()
-    refreshAllSplitPreviews()
-    renderMatchingOptions(true)
-    setStatus("Added " .. found.displayName .. " (" .. formatNumber(found.total) .. " in inv).", Theme.Success)
-    scrollToBottom()
-end
-
-renderMatchingOptions = function(force)
-    local rawText = searchBox.Text
-    if not force and rawText == lastRenderedQuery then return end
-    lastRenderedQuery = rawText
-
-    clearSearchResults()
-
-    if #cachedInventory == 0 then
-        local emptyLbl = Instance.new("TextLabel")
-        emptyLbl.LayoutOrder = 1
-        emptyLbl.Size = UDim2.new(1, 0, 0, 22)
-        emptyLbl.BackgroundColor3 = Theme.ResultBg
-        emptyLbl.Font = Enum.Font.Gotham
-        emptyLbl.Text = "  No cached inventory IDs (tap ↻ to rescan)"
-        emptyLbl.TextColor3 = Theme.TextSub
-        emptyLbl.TextSize = 11
-        emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
-        emptyLbl.Parent = resultsHolder
-        Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
-        syncResultsHeight(1, 22)
-        return
-    end
-
-    local isEmptyQuery = normalizeText(rawText) == ""
-    local options = filterCachedOptions(rawText, isEmptyQuery and 6 or 10)
-
-    if #options == 0 then
-        local emptyLbl = Instance.new("TextLabel")
-        emptyLbl.LayoutOrder = 1
-        emptyLbl.Size = UDim2.new(1, 0, 0, 22)
-        emptyLbl.BackgroundColor3 = Theme.ResultBg
-        emptyLbl.Font = Enum.Font.Gotham
-        emptyLbl.Text = "  No matching IDs for \"" .. rawText .. "\""
-        emptyLbl.TextColor3 = Theme.TextSub
-        emptyLbl.TextSize = 11
-        emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
-        emptyLbl.Parent = resultsHolder
-        Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
-        syncResultsHeight(1, 22)
-        return
-    end
-
-    for idx, match in ipairs(options) do
-        local btn = Instance.new("TextButton")
-        btn.LayoutOrder = idx
-        btn.Size = UDim2.new(1, 0, 0, 25)
-        btn.BackgroundColor3 = Theme.ResultBg
-        btn.Font = Enum.Font.GothamMedium
-        btn.Text = string.format("  + %s  [%s] (%s)", match.displayName, match.category, formatNumber(match.total))
-        btn.TextColor3 = Theme.TextMain
-        btn.TextSize = 11
-        btn.TextTruncate = Enum.TextTruncate.AtEnd
-        btn.TextXAlignment = Enum.TextXAlignment.Left
-        btn.Parent = resultsHolder
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-        local stroke = Instance.new("UIStroke", btn)
-        stroke.Color = Theme.Accent
-        stroke.Transparency = 0.6
-        stroke.Thickness = 1
-
-        connectTap(btn, function()
-            addQueuedItem(match)
-        end)
-    end
-
-    syncResultsHeight(#options, 25)
-end
-
-local function addTopFilteredMatch()
-    if isMailing then return end
-    local options = filterCachedOptions(searchBox.Text, 1)
-    if #options == 0 then
-        setStatus("No matching item ID in cache.", Theme.Danger)
-        return
-    end
-    addQueuedItem(options[1])
-end
-
-----------------------------------------------------------------
--- 9. MAIL EXECUTION (EXACT COBALT EF_RELAY CALL)
-----------------------------------------------------------------
-local function executeMail()
-    if not canMail() then return end
-
-    isMailing = true
-    updateMailButtonState()
-
-    local totalPackagesSent = 0
-    local failedPackages = 0
-    local lastFailReason = nil
-
-    for _, entry in ipairs(queuedItems) do
-        local stacks, liveTotal = getLiveStacks(entry.category, entry.id, entry.tier)
-        entry.total = liveTotal
-
-        if entry.amtBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):lower() == "all" then
-            entry.amtBox.Text = tostring(liveTotal)
-        end
-
-        local requestedTotal = resolveMailAmount(entry.amtBox.Text, liveTotal)
-        local perUser = math.floor(requestedTotal / #recipients)
-
-        if perUser > 0 then
-            for idx, username in ipairs(recipients) do
-                local needed = perUser
-                local userOk = true
-
-                setStatus(
-                    string.format("Mailing %s %s to %s (%d/%d)...", formatNumber(perUser), entry.displayName, username, idx, #recipients),
-                    Theme.Warning
-                )
-
-                for _, stack in ipairs(stacks) do
-                    if needed <= 0 then break end
-                    if stack.amt > 0 then
-                        local chunk = math.min(needed, stack.amt)
-
-                        -- Exact Cobalt remote call:
-                        -- game:GetService("ReplicatedStorage").Network.EF_Relay:InvokeServer(username, "", category, uid, amount)
-                        local ok, sent, err = pcall(function()
-                            return game:GetService("ReplicatedStorage").Network.EF_Relay:InvokeServer(
-                                tostring(username),
-                                "",
-                                tostring(entry.category),
-                                tostring(stack.uid),
-                                tonumber(chunk)
-                            )
-                        end)
-
-                        if ok and sent then
-                            stack.amt -= chunk
-                            needed -= chunk
-                            task.wait(0.5)
-                        else
-                            userOk = false
-                            lastFailReason = tostring(err or sent or "Rejected by server")
-                            warn(string.format("[Mail Splitter] Failed sending %s to %s: %s", entry.displayName, username, lastFailReason))
-                            break
+            for v in pairs(activePinatas) do
+                if v.Parent then
+                    if (v:GetPivot().Position - pos).Magnitude <= 250 then
+                        nearbyActive = true
+                        local name = v.Name
+                        for _ = 1, hits do
+                            pcall(Network.UnreliableFire, "Breakables_PlayerDealDamage", name)
                         end
                     end
-                end
-
-                if userOk and needed == 0 then
-                    totalPackagesSent += 1
                 else
-                    failedPackages += 1
+                    activePinatas[v] = nil
                 end
+            end
 
-                if idx < #recipients then
-                    task.wait(0.5)
+            local uid = inventory.pinataUid
+            if uid and not nearbyActive and os.clock() - lastSpawn > 0.5 then
+                local success = false
+                pcall(function()
+                    success = Network.Invoke("MiniPinata_Consume", uid)
+                end)
+                if success then
+                    pinatasSpawned += 1
+                    lastSpawn = os.clock()
                 end
             end
         end
-
-        local _, afterTotal = getLiveStacks(entry.category, entry.id, entry.tier)
-        entry.total = afterTotal
-    end
-
-    scanAndCacheInventory()
-    renderMatchingOptions(true)
-
-    if totalPackagesSent == 0 and failedPackages == 0 then
-        setStatus("Nothing mailed - check item amounts or recipient count.", Theme.Warning)
-    elseif failedPackages == 0 then
-        setStatus(
-            string.format("Success! Mailed %d deliveries equally across %d users.", totalPackagesSent, #recipients),
-            Theme.Success
-        )
-    else
-        setStatus(
-            string.format("Sent %d, Failed %d (%s)", totalPackagesSent, failedPackages, lastFailReason or "Unknown"),
-            Theme.Danger
-        )
-    end
-
-    isMailing = false
-    refreshAllSplitPreviews()
-end
-
-----------------------------------------------------------------
--- 10. WIRE UP BUTTONS, LIVE TYPING & INITIAL SCAN
-----------------------------------------------------------------
-connectTap(addUserBtn, function()
-    addRecipient(userBox.Text)
-end)
-
-userBox.FocusLost:Connect(function(enterPressed)
-    if enterPressed then
-        addRecipient(userBox.Text)
-    end
-end)
-
-searchBox:GetPropertyChangedSignal("Text"):Connect(function()
-    renderMatchingOptions(false)
-end)
-
-searchBox.FocusLost:Connect(function()
-    renderMatchingOptions(true)
-end)
-
--- Live polling for mobile/cloud-phone keyboards (search box + item amount boxes)
-task.spawn(function()
-    while gui.Parent do
-        if searchBox:IsFocused() then
-            renderMatchingOptions(false)
-        end
-        for _, entry in ipairs(queuedItems) do
-            if entry.amtBox.Text ~= entry.lastAmtText then
-                entry.lastAmtText = entry.amtBox.Text
-                refreshAllSplitPreviews()
-            end
-        end
-        task.wait(0.15)
-    end
-end)
-
-connectTap(rescanBtn, function()
-    if isMailing then return end
-    local ok, count = scanAndCacheInventory()
-    renderMatchingOptions(true)
-    refreshAllSplitPreviews()
-    if ok then
-        setStatus(string.format("Rescanned %d unique item IDs.", count), Theme.Success)
-    else
-        setStatus("Could not read Save.Get().Inventory", Theme.Danger)
-    end
-end)
-
-connectTap(searchBtn, addTopFilteredMatch)
-
-connectTap(mailBtn, function()
-    if not canMail() then return end
-    task.spawn(executeMail)
-end)
-
-connectTap(minBtn, function()
-    window.Visible = false
-    reopenBtn.Visible = true
-    clampPillPosition()
-end)
-
-closeBtn.Activated:Connect(function()
-    gui:Destroy()
-end)
-
-updateMailButtonState()
-
--- Initial inventory ID scan on execution
-task.spawn(function()
-    local ok, count = false, 0
-    for _ = 1, 5 do
-        ok, count = scanAndCacheInventory()
-        if ok and count > 0 then break end
-        task.wait(0.5)
-    end
-
-    renderMatchingOptions(true)
-    updateMailButtonState()
-    if ok then
-        setStatus(string.format("Scanned %d unique item IDs.", count), Theme.Success)
-    else
-        setStatus("Failed to read Save.Get().Inventory", Theme.Danger)
     end
 end)
