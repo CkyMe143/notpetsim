@@ -195,15 +195,11 @@ local function scanAndCacheInventory()
     return true, #list
 end
 
+-- Returns matches ONLY when a non-empty search query is entered
 local function filterCachedOptions(query, maxResults)
     local needles = getSearchNeedles(query)
     if #needles == 0 then
-        local top = {}
-        local limit = math.min(#cachedInventory, maxResults or 8)
-        for i = 1, limit do
-            top[i] = cachedInventory[i]
-        end
-        return top
+        return {}
     end
 
     local scored = {}
@@ -498,6 +494,7 @@ bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
 bodyLayout.Padding = UDim.new(0, 6)
 
 local function syncCanvasSize()
+    local prevScrollY = scrollBody.CanvasPosition.Y
     local totalH = 18
     local visibleCount = 0
     for _, child in ipairs(scrollBody:GetChildren()) do
@@ -510,7 +507,17 @@ local function syncCanvasSize()
         totalH += (visibleCount - 1) * 6
     end
     local layoutH = bodyLayout.AbsoluteContentSize.Y + 20
-    scrollBody.CanvasSize = UDim2.new(0, 0, 0, math.max(totalH, layoutH))
+    local newCanvasH = math.max(totalH, layoutH)
+
+    if scrollBody.CanvasSize.Y.Offset ~= newCanvasH then
+        scrollBody.CanvasSize = UDim2.new(0, 0, 0, newCanvasH)
+    end
+
+    local viewH = scrollBody.AbsoluteWindowSize.Y
+    if viewH > 0 then
+        local maxScroll = math.max(0, newCanvasH - viewH)
+        scrollBody.CanvasPosition = Vector2.new(0, math.clamp(prevScrollY, 0, maxScroll))
+    end
 end
 bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvasSize)
 
@@ -663,7 +670,7 @@ searchBox.Size = UDim2.new(1, -86, 1, 0)
 searchBox.BackgroundTransparency = 1
 searchBox.ClearTextOnFocus = false
 searchBox.Font = Enum.Font.GothamMedium
-searchBox.PlaceholderText = "Type to filter scanned IDs..."
+searchBox.PlaceholderText = "Type item name to search..."
 searchBox.PlaceholderColor3 = Theme.TextSub
 searchBox.Text = ""
 searchBox.TextColor3 = Theme.TextMain
@@ -993,15 +1000,6 @@ local function addRecipient(rawName)
     setStatus("Added recipient: " .. clean, Theme.Success)
 end
 
-local function clearSearchResults()
-    for _, child in ipairs(resultsHolder:GetChildren()) do
-        if child:IsA("GuiObject") then
-            child:Destroy()
-        end
-    end
-    syncResultsHeight(0, 25)
-end
-
 local renderMatchingOptions
 local lastRenderedQuery = nil
 local lastRenderedFingerprint = nil
@@ -1172,22 +1170,51 @@ end
 
 renderMatchingOptions = function(force)
     local rawText = searchBox.Text
-    local isEmptyQuery = normalizeText(rawText) == ""
-    local options = filterCachedOptions(rawText, isEmptyQuery and 6 or 10)
+    local normQuery = normalizeText(rawText)
 
-    local fpParts = { rawText, tostring(#cachedInventory) }
+    -- Hide suggestions completely when nothing is typed
+    if normQuery == "" then
+        if not force and lastRenderedQuery == "" and not resultsHolder.Visible then
+            return
+        end
+        lastRenderedQuery = ""
+        lastRenderedFingerprint = ""
+
+        local savedScrollY = scrollBody.CanvasPosition.Y
+        for _, child in ipairs(resultsHolder:GetChildren()) do
+            if child:IsA("GuiObject") then
+                child:Destroy()
+            end
+        end
+        syncResultsHeight(0, 25)
+        local viewH = scrollBody.AbsoluteWindowSize.Y
+        if viewH > 0 then
+            local maxScroll = math.max(0, scrollBody.CanvasSize.Y.Offset - viewH)
+            scrollBody.CanvasPosition = Vector2.new(0, math.clamp(savedScrollY, 0, maxScroll))
+        end
+        return
+    end
+
+    local options = filterCachedOptions(rawText, 10)
+    local fpParts = { normQuery, tostring(#cachedInventory) }
     for _, opt in ipairs(options) do
         fpParts[#fpParts + 1] = opt.category .. ":" .. opt.displayName .. ":" .. tostring(opt.total)
     end
     local fingerprint = table.concat(fpParts, "|")
 
-    if not force and rawText == lastRenderedQuery and fingerprint == lastRenderedFingerprint then
+    if not force and normQuery == lastRenderedQuery and fingerprint == lastRenderedFingerprint then
         return
     end
-    lastRenderedQuery = rawText
+    lastRenderedQuery = normQuery
     lastRenderedFingerprint = fingerprint
 
-    clearSearchResults()
+    local savedScrollY = scrollBody.CanvasPosition.Y
+
+    for _, child in ipairs(resultsHolder:GetChildren()) do
+        if child:IsA("GuiObject") then
+            child:Destroy()
+        end
+    end
 
     if #cachedInventory == 0 then
         local emptyLbl = Instance.new("TextLabel")
@@ -1202,10 +1229,7 @@ renderMatchingOptions = function(force)
         emptyLbl.Parent = resultsHolder
         Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
         syncResultsHeight(1, 22)
-        return
-    end
-
-    if #options == 0 then
+    elseif #options == 0 then
         local emptyLbl = Instance.new("TextLabel")
         emptyLbl.LayoutOrder = 1
         emptyLbl.Size = UDim2.new(1, 0, 0, 22)
@@ -1218,37 +1242,45 @@ renderMatchingOptions = function(force)
         emptyLbl.Parent = resultsHolder
         Instance.new("UICorner", emptyLbl).CornerRadius = UDim.new(0, 5)
         syncResultsHeight(1, 22)
-        return
+    else
+        for idx, match in ipairs(options) do
+            local btn = Instance.new("TextButton")
+            btn.LayoutOrder = idx
+            btn.Size = UDim2.new(1, 0, 0, 25)
+            btn.BackgroundColor3 = Theme.ResultBg
+            btn.Font = Enum.Font.GothamMedium
+            btn.Text = string.format("  + %s  [%s] (%s)", match.displayName, match.category, formatNumber(match.total))
+            btn.TextColor3 = Theme.TextMain
+            btn.TextSize = 11
+            btn.TextTruncate = Enum.TextTruncate.AtEnd
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.Parent = resultsHolder
+            Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+            local stroke = Instance.new("UIStroke", btn)
+            stroke.Color = Theme.Accent
+            stroke.Transparency = 0.6
+            stroke.Thickness = 1
+
+            connectTap(btn, function()
+                addQueuedItem(match)
+            end)
+        end
+        syncResultsHeight(#options, 25)
     end
 
-    for idx, match in ipairs(options) do
-        local btn = Instance.new("TextButton")
-        btn.LayoutOrder = idx
-        btn.Size = UDim2.new(1, 0, 0, 25)
-        btn.BackgroundColor3 = Theme.ResultBg
-        btn.Font = Enum.Font.GothamMedium
-        btn.Text = string.format("  + %s  [%s] (%s)", match.displayName, match.category, formatNumber(match.total))
-        btn.TextColor3 = Theme.TextMain
-        btn.TextSize = 11
-        btn.TextTruncate = Enum.TextTruncate.AtEnd
-        btn.TextXAlignment = Enum.TextXAlignment.Left
-        btn.Parent = resultsHolder
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-        local stroke = Instance.new("UIStroke", btn)
-        stroke.Color = Theme.Accent
-        stroke.Transparency = 0.6
-        stroke.Thickness = 1
-
-        connectTap(btn, function()
-            addQueuedItem(match)
-        end)
+    local viewH = scrollBody.AbsoluteWindowSize.Y
+    if viewH > 0 then
+        local maxScroll = math.max(0, scrollBody.CanvasSize.Y.Offset - viewH)
+        scrollBody.CanvasPosition = Vector2.new(0, math.clamp(savedScrollY, 0, maxScroll))
     end
-
-    syncResultsHeight(#options, 25)
 end
 
 local function addTopFilteredMatch()
     if isMailing then return end
+    if normalizeText(searchBox.Text) == "" then
+        setStatus("Type an item name first.", Theme.Warning)
+        return
+    end
     local options = filterCachedOptions(searchBox.Text, 1)
     if #options == 0 then
         setStatus("No matching item ID in cache.", Theme.Danger)
