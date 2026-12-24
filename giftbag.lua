@@ -6,7 +6,7 @@ local Network = ReplicatedStorage:WaitForChild("Network")
 local GiftBagRemote = Network:WaitForChild("GiftBag_Open")
 
 local function formatNumber(n)
-	local formatted = tostring(math.floor(n + 0.5))
+	local formatted = string.format("%.0f", math.floor(n + 0.5))
 	while true do
 		local updated, k = formatted:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
 		formatted = updated
@@ -23,6 +23,66 @@ local function formatTime(seconds)
 	local mins = math.floor((total % 3600) / 60)
 	local secs = total % 60
 	return string.format("%02d:%02d:%02d", hrs, mins, secs)
+end
+
+local cachedSave = nil
+
+local function getDiamonds()
+	local okSave, hasTable, found, amount = pcall(function()
+		if not cachedSave then
+			local library = ReplicatedStorage:FindFirstChild("Library")
+			local client = library and library:FindFirstChild("Client")
+			local saveModule = client and client:FindFirstChild("Save")
+			if not saveModule then
+				return false, false, nil
+			end
+			cachedSave = require(saveModule)
+		end
+
+		if type(cachedSave) ~= "table" or type(cachedSave.Get) ~= "function" then
+			return false, false, nil
+		end
+
+		local saveData = cachedSave.Get()
+		local inventory = saveData and saveData.Inventory
+		local currency = inventory and inventory.Currency
+		if type(currency) ~= "table" then
+			return false, false, nil
+		end
+
+		local total = 0
+		local matched = false
+		for _, item in pairs(currency) do
+			if type(item) == "table" and item.id == "Diamonds" then
+				total += tonumber(item._am) or 1
+				matched = true
+			end
+		end
+
+		return true, matched, total
+	end)
+
+	if okSave and found then
+		return amount
+	end
+
+	-- Fallback: check leaderstats for any numeric value containing "Diamonds"
+	local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
+	if leaderstats then
+		for _, stat in ipairs(leaderstats:GetChildren()) do
+			if string.find(string.lower(stat.Name), "diamonds", 1, true)
+				and (stat:IsA("IntValue") or stat:IsA("NumberValue"))
+			then
+				return stat.Value
+			end
+		end
+	end
+
+	if okSave and hasTable then
+		return 0
+	end
+
+	return nil
 end
 
 local guiParent = LocalPlayer:WaitForChild("PlayerGui")
@@ -60,19 +120,19 @@ local content = Instance.new("Frame")
 content.Name = "Content"
 content.AnchorPoint = Vector2.new(0.5, 0.5)
 content.Position = UDim2.new(0.5, 0, 0.47, 0)
-content.Size = UDim2.new(0.86, 0, 0.78, 0)
+content.Size = UDim2.new(0.86, 0, 0.82, 0)
 content.BackgroundTransparency = 1
 content.Parent = background
 
 local contentConstraint = Instance.new("UISizeConstraint")
-contentConstraint.MaxSize = Vector2.new(760, 560)
+contentConstraint.MaxSize = Vector2.new(760, 600)
 contentConstraint.Parent = content
 
 local listLayout = Instance.new("UIListLayout")
 listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 listLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Padding = UDim.new(0.022, 0)
+listLayout.Padding = UDim.new(0.018, 0)
 listLayout.Parent = content
 
 -- Emerald glowing horizontal divider
@@ -127,7 +187,7 @@ end
 local function createRow(labelText, initialValue, order)
 	local row = Instance.new("Frame")
 	row.Name = labelText:gsub("%s+", "") .. "Row"
-	row.Size = UDim2.new(1, 0, 0.11, 0)
+	row.Size = UDim2.new(1, 0, 0.1, 0)
 	row.BackgroundColor3 = Color3.fromRGB(27, 32, 46)
 	row.BackgroundTransparency = 0.25
 	row.BorderSizePixel = 0
@@ -186,7 +246,7 @@ end
 -- Header
 local headerLabel = Instance.new("TextLabel")
 headerLabel.Name = "Header"
-headerLabel.Size = UDim2.new(1, 0, 0.13, 0)
+headerLabel.Size = UDim2.new(1, 0, 0.115, 0)
 headerLabel.BackgroundTransparency = 1
 headerLabel.Text = "Large Gift Bag Opener"
 headerLabel.TextColor3 = Color3.fromRGB(72, 229, 146)
@@ -209,6 +269,7 @@ createDivider(6)
 local totalValue = createRow("Total Opened", "0", 7)
 local timeValue = createRow("Time Elapsed", "00:00:00", 8)
 createDivider(9)
+local diamondsValue = createRow("Diamonds", "0", 10)
 
 -- Bottom username footer
 local usernameLabel = Instance.new("TextLabel")
@@ -279,6 +340,13 @@ task.spawn(function()
 		windowValue.Text = formatNumber(windowTotal)
 		totalValue.Text = formatNumber(totalOpened)
 		timeValue.Text = formatTime(elapsed)
+
+		local diamonds = getDiamonds()
+		if diamonds ~= nil then
+			diamondsValue.Text = formatNumber(diamonds)
+		else
+			diamondsValue.Text = "N/A"
+		end
 
 		task.wait(0.5)
 	end
