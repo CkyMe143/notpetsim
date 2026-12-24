@@ -51,18 +51,18 @@ end
 local potionMap = {
 	["Coins"] = "Coins II",
 	["Damage"] = "Damage II",
-	["Lucky"] = "Lucky II",
+	["Lucky"] = "Lucky",
 }
 
 local enchantMap = {
 	["Coins"] = "Coins II",
 	["Criticals"] = "Criticals II",
 	["Diamonds"] = "Diamonds II",
-	["Speed"] = "Walkspeed",
-	["Walkspeed"] = "Walkspeed",
+	["Lucky Eggs"] = "Lucky Eggs II",
 	["Strong Pets"] = "Strong Pets II",
 	["Tap Power"] = "Tap Power II",
 	["Treasure Hunter"] = "Treasure Hunter II",
+	["Walkspeed"] = "Walkspeed",
 }
 
 local function getInventoryCounts()
