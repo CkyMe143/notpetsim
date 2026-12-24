@@ -227,7 +227,7 @@ local function mailAll()
 						if not ok or res == false then
 							warn("[Mail All] Failed to send", itemName, res)
 						end
-						task.wait(0.25)
+						task.wait(3)
 					end
 				end
 			end
