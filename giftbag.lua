@@ -637,13 +637,14 @@ usernameConstraint.Parent = usernameLabel
 -- Rolling 10-minute tracking and activity state
 local startTime = os.clock()
 local lastActivity = startTime
-local lastErrored = false
-local lastErrorTime = 0
-local prevCounts = nil
-local prevFruits = nil
-local prevPotions = nil
-local prevEnchants = nil
-local prevFallbackDiamonds = nil
+local initCounts, initFruits, initPotions, initEnchants, initFallbackDiamonds = getInventoryCounts()
+local prevCounts = initCounts
+local prevFruits = initFruits
+local prevPotions = initPotions
+local prevEnchants = initEnchants
+local prevFallbackDiamonds = initFallbackDiamonds
+local inventoryReadable = initCounts ~= nil
+local currentBags = initCounts and (initCounts["Large Gift Bag"] or 0) or 0
 local history = {}
 local head = 1
 local tail = 0
@@ -685,12 +686,23 @@ task.spawn(function()
 
 		local counts, fruits, potions, enchants, fallbackDiamonds = getInventoryCounts()
 		if counts and fruits and potions and enchants then
+			inventoryReadable = true
+			currentBags = counts["Large Gift Bag"] or 0
+
 			if prevCounts and prevFruits and prevPotions and prevEnchants then
-				local changed = false
-				for k, v in pairs(counts) do
-					if v ~= prevCounts[k] then
-						changed = true
-						break
+				local bagDelta = (prevCounts["Large Gift Bag"] or 0) - currentBags
+				if bagDelta > 0 then
+					recordOpen(bagDelta)
+					lastActivity = now
+				end
+
+				local changed = bagDelta ~= 0
+				if not changed then
+					for k, v in pairs(counts) do
+						if v ~= prevCounts[k] then
+							changed = true
+							break
+						end
 					end
 				end
 				if not changed then
@@ -719,7 +731,6 @@ task.spawn(function()
 				end
 				if changed then
 					lastActivity = now
-					lastErrored = false
 				end
 			end
 			prevCounts = counts
@@ -727,7 +738,7 @@ task.spawn(function()
 			prevPotions = potions
 			prevEnchants = enchants
 
-			giftBagsValue.Text = formatNumber(counts["Large Gift Bag"])
+			giftBagsValue.Text = formatNumber(currentBags)
 			diamondsValue.Text = formatNumber(counts["Diamonds"])
 
 			for itemId, label in pairs(miscLabels) do
@@ -743,9 +754,11 @@ task.spawn(function()
 				label.Text = formatNumber(enchants[itemId] or 0)
 			end
 		else
+			inventoryReadable = false
+			currentBags = 0
+
 			if prevFallbackDiamonds ~= nil and fallbackDiamonds ~= nil and fallbackDiamonds ~= prevFallbackDiamonds then
 				lastActivity = now
-				lastErrored = false
 			end
 			prevFallbackDiamonds = fallbackDiamonds
 
@@ -766,12 +779,9 @@ task.spawn(function()
 			end
 		end
 
-		if now - lastActivity >= 5 then
+		if (inventoryReadable and currentBags <= 0) or (now - lastActivity >= 5) then
 			statusValue.Text = "IDLE"
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
-		elseif lastErrored and (now - lastErrorTime) < 5 then
-			statusValue.Text = "Error - Retrying"
-			statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
 		else
 			statusValue.Text = "Opening Large Gift Bags"
 			statusValue.TextColor3 = Color3.fromRGB(64, 222, 164)
@@ -786,27 +796,30 @@ end)
 
 -- Main opener and camera cleanup loop
 while true do
-	local ok, result = pcall(function()
-		return GiftBagRemote:InvokeServer("Large Gift Bag", 100)
-	end)
+	if isMailing or (inventoryReadable and currentBags <= 0) then
+		task.wait(0.25)
+	else
+		local ok, result = pcall(function()
+			return GiftBagRemote:InvokeServer("Large Gift Bag", 100)
+		end)
 
-	if ok and result ~= false then
-		recordOpen(100)
-		lastActivity = os.clock()
-		lastErrored = false
-	elseif not ok then
-		lastErrored = true
-		lastErrorTime = os.clock()
-	end
+		if not inventoryReadable and ok and result ~= false then
+			lastActivity = os.clock()
+		end
 
-	local camera = workspace.CurrentCamera
-	if camera then
-		for _, child in ipairs(camera:GetChildren()) do
-			if child.ClassName == "Part" then
-				child:Destroy()
+		local camera = workspace.CurrentCamera
+		if camera then
+			for _, child in ipairs(camera:GetChildren()) do
+				if child.ClassName == "Part" then
+					child:Destroy()
+				end
 			end
 		end
-	end
 
-	task.wait()
+		if not ok or result == false then
+			task.wait(0.25)
+		else
+			task.wait()
+		end
+	end
 end
