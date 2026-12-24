@@ -27,62 +27,144 @@ end
 
 local cachedSave = nil
 
-local function getDiamonds()
-	local okSave, hasTable, found, amount = pcall(function()
+local potionMap = {
+	["Coins"] = "Coins II",
+	["Damage"] = "Damage II",
+	["Lucky Egg"] = "Lucky Egg II",
+	["Lucky Eggs"] = "Lucky Egg II",
+}
+
+local enchantMap = {
+	["Coins"] = "Coins II",
+	["Criticals"] = "Criticals II",
+	["Diamonds"] = "Diamonds II",
+	["Lucky Egg"] = "Lucky Eggs II",
+	["Lucky Eggs"] = "Lucky Eggs II",
+	["Speed"] = "Speed II",
+	["Strong Pets"] = "Strong Pets II",
+	["Tap Power"] = "Tap Power II",
+	["Treasure Hunter"] = "Treasure Hunter II",
+}
+
+local function getInventoryCounts()
+	local counts = {
+		["Large Gift Bag"] = 0,
+		["Diamonds"] = 0,
+		["Crystal Key Upper Half"] = 0,
+		["Crystal Key Lower Half"] = 0,
+		["Mini Lucky Block"] = 0,
+		["Charm Stone"] = 0,
+		["TNT Crate"] = 0,
+	}
+
+	local fruits = {
+		["Apple"] = 0,
+		["Banana"] = 0,
+		["Orange"] = 0,
+		["Pineapple"] = 0,
+		["Watermelon"] = 0,
+	}
+
+	local potions = {
+		["Coins II"] = 0,
+		["Damage II"] = 0,
+		["Lucky Egg II"] = 0,
+	}
+
+	local enchants = {
+		["Coins II"] = 0,
+		["Criticals II"] = 0,
+		["Diamonds II"] = 0,
+		["Lucky Eggs II"] = 0,
+		["Speed II"] = 0,
+		["Strong Pets II"] = 0,
+		["Tap Power II"] = 0,
+		["Treasure Hunter II"] = 0,
+	}
+
+	local okSave, hasInventory = pcall(function()
 		if not cachedSave then
 			local library = ReplicatedStorage:FindFirstChild("Library")
 			local client = library and library:FindFirstChild("Client")
 			local saveModule = client and client:FindFirstChild("Save")
 			if not saveModule then
-				return false, false, nil
+				return false
 			end
 			cachedSave = require(saveModule)
 		end
 
 		if type(cachedSave) ~= "table" or type(cachedSave.Get) ~= "function" then
-			return false, false, nil
+			return false
 		end
 
 		local saveData = cachedSave.Get()
 		local inventory = saveData and saveData.Inventory
-		local currency = inventory and inventory.Currency
-		if type(currency) ~= "table" then
-			return false, false, nil
+		if type(inventory) ~= "table" then
+			return false
 		end
 
-		local total = 0
-		local matched = false
-		for _, item in pairs(currency) do
-			if type(item) == "table" and item.id == "Diamonds" then
-				total += tonumber(item._am) or 1
-				matched = true
+		for categoryName, category in pairs(inventory) do
+			if type(category) == "table" then
+				local lowerCat = type(categoryName) == "string" and string.lower(categoryName) or ""
+				local isFruit = lowerCat == "fruit"
+				local isPotion = lowerCat == "potion" or lowerCat == "potions"
+				local isEnchant = lowerCat == "enchant" or lowerCat == "enchants"
+
+				for _, item in pairs(category) do
+					if type(item) == "table" and type(item.id) == "string" then
+						if isFruit and fruits[item.id] ~= nil then
+							fruits[item.id] += tonumber(item._am) or 1
+						elseif isPotion then
+							local tier = tonumber(item.tn) or tonumber(item.tier)
+							local mapped = potionMap[item.id]
+							if tier == 2 and mapped then
+								potions[mapped] += tonumber(item._am) or 1
+							end
+						elseif isEnchant then
+							local tier = tonumber(item.tn) or tonumber(item.tier)
+							local mapped = enchantMap[item.id]
+							if tier == 2 and mapped then
+								enchants[mapped] += tonumber(item._am) or 1
+							end
+						elseif not isFruit and not isPotion and not isEnchant and counts[item.id] ~= nil then
+							counts[item.id] += tonumber(item._am) or 1
+						end
+					end
+				end
 			end
 		end
 
-		return true, matched, total
+		return true
 	end)
 
-	if okSave and found then
-		return amount
-	end
-
-	-- Fallback: check leaderstats for any numeric value containing "Diamonds"
-	local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
-	if leaderstats then
-		for _, stat in ipairs(leaderstats:GetChildren()) do
-			if string.find(string.lower(stat.Name), "diamonds", 1, true)
-				and (stat:IsA("IntValue") or stat:IsA("NumberValue"))
-			then
-				return stat.Value
+	-- Fallback for Diamonds via leaderstats if needed
+	local leaderDiamonds = nil
+	if not (okSave and hasInventory) or counts["Diamonds"] == 0 then
+		local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
+		if leaderstats then
+			for _, stat in ipairs(leaderstats:GetChildren()) do
+				if string.find(string.lower(stat.Name), "diamonds", 1, true)
+					and (stat:IsA("IntValue") or stat:IsA("NumberValue"))
+				then
+					leaderDiamonds = stat.Value
+					break
+				end
 			end
 		end
 	end
 
-	if okSave and hasTable then
-		return 0
+	if okSave and hasInventory then
+		if counts["Diamonds"] == 0 and leaderDiamonds ~= nil then
+			counts["Diamonds"] = leaderDiamonds
+		end
+		return counts, fruits, potions, enchants, nil
 	end
 
-	return nil
+	return nil, nil, nil, nil, leaderDiamonds
+end
+
+local function mailAll()
+	-- TODO: paste your Mail All remote / code here
 end
 
 local guiParent = LocalPlayer:WaitForChild("PlayerGui")
@@ -120,26 +202,26 @@ local content = Instance.new("Frame")
 content.Name = "Content"
 content.AnchorPoint = Vector2.new(0.5, 0.5)
 content.Position = UDim2.new(0.5, 0, 0.47, 0)
-content.Size = UDim2.new(0.86, 0, 0.82, 0)
+content.Size = UDim2.new(0.92, 0, 0.89, 0)
 content.BackgroundTransparency = 1
 content.Parent = background
 
 local contentConstraint = Instance.new("UISizeConstraint")
-contentConstraint.MaxSize = Vector2.new(760, 600)
+contentConstraint.MaxSize = Vector2.new(900, 820)
 contentConstraint.Parent = content
 
 local listLayout = Instance.new("UIListLayout")
 listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 listLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Padding = UDim.new(0.018, 0)
+listLayout.Padding = UDim.new(0.007, 0)
 listLayout.Parent = content
 
 -- Emerald glowing horizontal divider
 local function createDivider(order)
 	local holder = Instance.new("Frame")
 	holder.Name = "Divider" .. order
-	holder.Size = UDim2.new(1, 0, 0.025, 0)
+	holder.Size = UDim2.new(1, 0, 0.013, 0)
 	holder.BackgroundTransparency = 1
 	holder.LayoutOrder = order
 	holder.Parent = content
@@ -183,11 +265,40 @@ local function createDivider(order)
 	lineGradient.Parent = line
 end
 
--- Rounded stat bar row (gray label on left, teal-green value on right)
+-- Subtle thin separator between unlabelled category rows
+local function createSubtleDivider(order)
+	local holder = Instance.new("Frame")
+	holder.Name = "SubtleDivider" .. order
+	holder.Size = UDim2.new(1, 0, 0.007, 0)
+	holder.BackgroundTransparency = 1
+	holder.LayoutOrder = order
+	holder.Parent = content
+
+	local line = Instance.new("Frame")
+	line.AnchorPoint = Vector2.new(0.5, 0.5)
+	line.Position = UDim2.fromScale(0.5, 0.5)
+	line.Size = UDim2.new(0.96, 0, 0, 1)
+	line.BackgroundColor3 = Color3.fromRGB(64, 190, 140)
+	line.BackgroundTransparency = 0
+	line.BorderSizePixel = 0
+	line.Parent = holder
+
+	local lineGradient = Instance.new("UIGradient")
+	lineGradient.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.2, 0.72),
+		NumberSequenceKeypoint.new(0.5, 0.55),
+		NumberSequenceKeypoint.new(0.8, 0.72),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	lineGradient.Parent = line
+end
+
+-- Full-width rounded stat bar row
 local function createRow(labelText, initialValue, order)
 	local row = Instance.new("Frame")
 	row.Name = labelText:gsub("%s+", "") .. "Row"
-	row.Size = UDim2.new(1, 0, 0.1, 0)
+	row.Size = UDim2.new(1, 0, 0.053, 0)
 	row.BackgroundColor3 = Color3.fromRGB(27, 32, 46)
 	row.BackgroundTransparency = 0.25
 	row.BorderSizePixel = 0
@@ -208,7 +319,7 @@ local function createRow(labelText, initialValue, order)
 	label.Name = "Label"
 	label.AnchorPoint = Vector2.new(0, 0.5)
 	label.Position = UDim2.new(0, 16, 0.5, 0)
-	label.Size = UDim2.new(0.5, -20, 0.7, 0)
+	label.Size = UDim2.new(0.54, -16, 0.72, 0)
 	label.BackgroundTransparency = 1
 	label.Text = labelText
 	label.TextColor3 = Color3.fromRGB(208, 214, 224)
@@ -218,15 +329,15 @@ local function createRow(labelText, initialValue, order)
 	label.Parent = row
 
 	local labelConstraint = Instance.new("UITextSizeConstraint")
-	labelConstraint.MinTextSize = 11
-	labelConstraint.MaxTextSize = 20
+	labelConstraint.MinTextSize = 10
+	labelConstraint.MaxTextSize = 18
 	labelConstraint.Parent = label
 
 	local value = Instance.new("TextLabel")
 	value.Name = "Value"
 	value.AnchorPoint = Vector2.new(1, 0.5)
 	value.Position = UDim2.new(1, -16, 0.5, 0)
-	value.Size = UDim2.new(0.5, -20, 0.7, 0)
+	value.Size = UDim2.new(0.46, -16, 0.72, 0)
 	value.BackgroundTransparency = 1
 	value.Text = initialValue
 	value.TextColor3 = Color3.fromRGB(64, 222, 164)
@@ -236,17 +347,118 @@ local function createRow(labelText, initialValue, order)
 	value.Parent = row
 
 	local valueConstraint = Instance.new("UITextSizeConstraint")
-	valueConstraint.MinTextSize = 11
-	valueConstraint.MaxTextSize = 20
+	valueConstraint.MinTextSize = 10
+	valueConstraint.MaxTextSize = 18
 	valueConstraint.Parent = value
 
+	return value
+end
+
+-- Unlabelled horizontal category row with auto-sizing grid
+local function createCategoryRow(order, heightScale, maxCols)
+	local container = Instance.new("Frame")
+	container.Name = "CategoryRow" .. order
+	container.Size = UDim2.new(1, 0, heightScale, 0)
+	container.BackgroundTransparency = 1
+	container.LayoutOrder = order
+	container:SetAttribute("MaxCols", maxCols or 6)
+	container.Parent = content
+
+	local grid = Instance.new("UIGridLayout")
+	grid.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	grid.VerticalAlignment = Enum.VerticalAlignment.Center
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.CellPadding = UDim2.new(0.012, 0, 0, 0)
+	grid.Parent = container
+
+	return container, grid
+end
+
+local function refreshCategoryGrid(container, grid)
+	local count = 0
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("Frame") then
+			count += 1
+		end
+	end
+	if count == 0 then
+		return
+	end
+
+	local maxCols = container:GetAttribute("MaxCols") or 6
+	local cols = math.min(count, maxCols)
+	local lines = math.ceil(count / cols)
+	local gapX = 0.012
+	local gapY = lines > 1 and 0.07 or 0
+	local cellW = math.floor(((0.996 - (cols - 1) * gapX) / cols) * 1000) / 1000
+	local cellH = math.floor(((0.996 - (lines - 1) * gapY) / lines) * 1000) / 1000
+	grid.CellPadding = UDim2.new(gapX, 0, gapY, 0)
+	grid.CellSize = UDim2.new(cellW, 0, cellH, 0)
+end
+
+local function addCategoryCard(container, grid, targetTable, itemId, order)
+	local card = Instance.new("Frame")
+	card.Name = itemId:gsub("%s+", "") .. "Card"
+	card.BackgroundColor3 = Color3.fromRGB(27, 32, 46)
+	card.BackgroundTransparency = 0.25
+	card.BorderSizePixel = 0
+	card.LayoutOrder = order
+	card.Parent = container
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(48, 58, 78)
+	stroke.Thickness = 1
+	stroke.Transparency = 0.65
+	stroke.Parent = card
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Label"
+	label.AnchorPoint = Vector2.new(0.5, 0)
+	label.Position = UDim2.new(0.5, 0, 0.08, 0)
+	label.Size = UDim2.new(0.92, 0, 0.42, 0)
+	label.BackgroundTransparency = 1
+	label.Text = itemId
+	label.TextColor3 = Color3.fromRGB(208, 214, 224)
+	label.Font = Enum.Font.GothamMedium
+	label.TextWrapped = true
+	label.TextScaled = true
+	label.Parent = card
+
+	local labelConstraint = Instance.new("UITextSizeConstraint")
+	labelConstraint.MinTextSize = 7
+	labelConstraint.MaxTextSize = 13
+	labelConstraint.Parent = label
+
+	local value = Instance.new("TextLabel")
+	value.Name = "Value"
+	value.AnchorPoint = Vector2.new(0.5, 1)
+	value.Position = UDim2.new(0.5, 0, 0.92, 0)
+	value.Size = UDim2.new(0.92, 0, 0.38, 0)
+	value.BackgroundTransparency = 1
+	value.Text = "0"
+	value.TextColor3 = Color3.fromRGB(64, 222, 164)
+	value.Font = Enum.Font.GothamBold
+	value.TextScaled = true
+	value.Parent = card
+
+	local valueConstraint = Instance.new("UITextSizeConstraint")
+	valueConstraint.MinTextSize = 8
+	valueConstraint.MaxTextSize = 16
+	valueConstraint.Parent = value
+
+	targetTable[itemId] = value
+	refreshCategoryGrid(container, grid)
 	return value
 end
 
 -- Header
 local headerLabel = Instance.new("TextLabel")
 headerLabel.Name = "Header"
-headerLabel.Size = UDim2.new(1, 0, 0.115, 0)
+headerLabel.Size = UDim2.new(1, 0, 0.068, 0)
 headerLabel.BackgroundTransparency = 1
 headerLabel.Text = "Large Gift Bag Opener"
 headerLabel.TextColor3 = Color3.fromRGB(72, 229, 146)
@@ -256,27 +468,160 @@ headerLabel.LayoutOrder = 1
 headerLabel.Parent = content
 
 local headerConstraint = Instance.new("UITextSizeConstraint")
-headerConstraint.MinTextSize = 16
-headerConstraint.MaxTextSize = 36
+headerConstraint.MinTextSize = 14
+headerConstraint.MaxTextSize = 32
 headerConstraint.Parent = headerLabel
 
--- Grouped stat rows and glowing dividers
-local statusValue = createRow("Status", "Opening Large Gift Bags", 2)
-createDivider(3)
-local rateValue = createRow("Rate (10m Avg)", "0 bags/min", 4)
-local windowValue = createRow("Last 10m Opened", "0", 5)
-createDivider(6)
-local totalValue = createRow("Total Opened", "0", 7)
-local timeValue = createRow("Time Elapsed", "00:00:00", 8)
-createDivider(9)
-local diamondsValue = createRow("Diamonds", "0", 10)
+-- MAIL ALL action button directly below header
+local mailAllHolder = Instance.new("Frame")
+mailAllHolder.Name = "MailAllHolder"
+mailAllHolder.Size = UDim2.new(1, 0, 0.056, 0)
+mailAllHolder.BackgroundTransparency = 1
+mailAllHolder.LayoutOrder = 2
+mailAllHolder.Parent = content
+
+local mailAllButton = Instance.new("TextButton")
+mailAllButton.Name = "MailAllButton"
+mailAllButton.AnchorPoint = Vector2.new(0.5, 0.5)
+mailAllButton.Position = UDim2.fromScale(0.5, 0.5)
+mailAllButton.Size = UDim2.new(0.4, 0, 1, 0)
+mailAllButton.BackgroundColor3 = Color3.fromRGB(24, 62, 50)
+mailAllButton.BackgroundTransparency = 0.08
+mailAllButton.BorderSizePixel = 0
+mailAllButton.AutoButtonColor = false
+mailAllButton.Text = "MAIL ALL"
+mailAllButton.TextColor3 = Color3.fromRGB(72, 229, 146)
+mailAllButton.Font = Enum.Font.GothamBold
+mailAllButton.TextScaled = true
+mailAllButton.Parent = mailAllHolder
+
+local mailBtnSizeConstraint = Instance.new("UISizeConstraint")
+mailBtnSizeConstraint.MinSize = Vector2.new(160, 0)
+mailBtnSizeConstraint.MaxSize = Vector2.new(320, 48)
+mailBtnSizeConstraint.Parent = mailAllButton
+
+local mailBtnCorner = Instance.new("UICorner")
+mailBtnCorner.CornerRadius = UDim.new(0, 8)
+mailBtnCorner.Parent = mailAllButton
+
+local mailBtnStroke = Instance.new("UIStroke")
+mailBtnStroke.Color = Color3.fromRGB(72, 229, 146)
+mailBtnStroke.Thickness = 1.5
+mailBtnStroke.Transparency = 0.2
+mailBtnStroke.Parent = mailAllButton
+
+local mailBtnTextConstraint = Instance.new("UITextSizeConstraint")
+mailBtnTextConstraint.MinTextSize = 10
+mailBtnTextConstraint.MaxTextSize = 18
+mailBtnTextConstraint.Parent = mailAllButton
+
+local defaultBtnColor = Color3.fromRGB(24, 62, 50)
+local hoverBtnColor = Color3.fromRGB(34, 86, 68)
+local activeBtnColor = Color3.fromRGB(48, 72, 42)
+local isHoveringMail = false
+local isMailing = false
+
+mailAllButton.MouseEnter:Connect(function()
+	isHoveringMail = true
+	if not isMailing then
+		mailAllButton.BackgroundColor3 = hoverBtnColor
+	end
+end)
+
+mailAllButton.MouseLeave:Connect(function()
+	isHoveringMail = false
+	if not isMailing then
+		mailAllButton.BackgroundColor3 = defaultBtnColor
+	end
+end)
+
+mailAllButton.Activated:Connect(function()
+	if isMailing then
+		return
+	end
+	isMailing = true
+	mailAllButton.Text = "MAILING..."
+	mailAllButton.BackgroundColor3 = activeBtnColor
+	mailAllButton.TextColor3 = Color3.fromRGB(245, 190, 90)
+	mailBtnStroke.Color = Color3.fromRGB(245, 190, 90)
+
+	task.spawn(function()
+		local ok, err = pcall(mailAll)
+		if not ok then
+			warn("[Mail All Error]:", err)
+			mailAllButton.Text = "ERROR"
+			mailAllButton.TextColor3 = Color3.fromRGB(245, 115, 115)
+			mailBtnStroke.Color = Color3.fromRGB(245, 115, 115)
+			task.wait(1.5)
+		end
+
+		isMailing = false
+		mailAllButton.Text = "MAIL ALL"
+		mailAllButton.TextColor3 = Color3.fromRGB(72, 229, 146)
+		mailBtnStroke.Color = Color3.fromRGB(72, 229, 146)
+		mailAllButton.BackgroundColor3 = isHoveringMail and hoverBtnColor or defaultBtnColor
+	end)
+end)
+
+-- Main grouped rows
+local statusValue = createRow("Status", "Opening Large Gift Bags", 3)
+createDivider(4)
+local rateValue = createRow("Rate (10m Avg)", "0 bags/min", 5)
+local giftBagsValue = createRow("Large Gift Bags", "0", 6)
+local timeValue = createRow("Time Elapsed", "00:00:00", 7)
+createDivider(8)
+local diamondsValue = createRow("Diamonds", "0", 9)
+createDivider(10)
+
+-- Category Row 1 (no category label)
+local miscLabels = {}
+local miscRow, miscGrid = createCategoryRow(11, 0.088, 5)
+addCategoryCard(miscRow, miscGrid, miscLabels, "Crystal Key Upper Half", 1)
+addCategoryCard(miscRow, miscGrid, miscLabels, "Crystal Key Lower Half", 2)
+addCategoryCard(miscRow, miscGrid, miscLabels, "Mini Lucky Block", 3)
+addCategoryCard(miscRow, miscGrid, miscLabels, "Charm Stone", 4)
+addCategoryCard(miscRow, miscGrid, miscLabels, "TNT Crate", 5)
+
+createSubtleDivider(12)
+
+-- Category Row 2 (alphabetical, no category label)
+local fruitLabels = {}
+local fruitRow, fruitGrid = createCategoryRow(13, 0.088, 5)
+addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Apple", 1)
+addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Banana", 2)
+addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Orange", 3)
+addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Pineapple", 4)
+addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Watermelon", 5)
+
+createSubtleDivider(14)
+
+-- Category Row 3 (Tier 2 potions only, alphabetical, no category label)
+local potionLabels = {}
+local potionRow, potionGrid = createCategoryRow(15, 0.088, 3)
+addCategoryCard(potionRow, potionGrid, potionLabels, "Coins II", 1)
+addCategoryCard(potionRow, potionGrid, potionLabels, "Damage II", 2)
+addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky Egg II", 3)
+
+createSubtleDivider(16)
+
+-- Category Row 4 (Tier 2 enchants only, alphabetical, 4x2 grid, no category label)
+local enchantLabels = {}
+local enchantRow, enchantGrid = createCategoryRow(17, 0.168, 4)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Coins II", 1)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Criticals II", 2)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Diamonds II", 3)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Lucky Eggs II", 4)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Speed II", 5)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Strong Pets II", 6)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Tap Power II", 7)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Treasure Hunter II", 8)
 
 -- Bottom username footer
 local usernameLabel = Instance.new("TextLabel")
 usernameLabel.Name = "UsernameLabel"
 usernameLabel.AnchorPoint = Vector2.new(0.5, 1)
-usernameLabel.Position = UDim2.new(0.5, 0, 1, -14)
-usernameLabel.Size = UDim2.new(0.86, 0, 0, 26)
+usernameLabel.Position = UDim2.new(0.5, 0, 1, -10)
+usernameLabel.Size = UDim2.new(0.86, 0, 0, 22)
 usernameLabel.BackgroundTransparency = 1
 usernameLabel.Text = "@" .. LocalPlayer.Name
 usernameLabel.TextColor3 = Color3.fromRGB(156, 166, 184)
@@ -285,19 +630,24 @@ usernameLabel.TextScaled = true
 usernameLabel.Parent = background
 
 local usernameConstraint = Instance.new("UITextSizeConstraint")
-usernameConstraint.MinTextSize = 11
-usernameConstraint.MaxTextSize = 18
+usernameConstraint.MinTextSize = 10
+usernameConstraint.MaxTextSize = 16
 usernameConstraint.Parent = usernameLabel
 
--- Rolling 10-minute tracking state
+-- Rolling 10-minute tracking and activity state
 local startTime = os.clock()
-local totalOpened = 0
+local lastActivity = startTime
+local lastErrored = false
+local lastErrorTime = 0
+local prevCounts = nil
+local prevFruits = nil
+local prevPotions = nil
+local prevEnchants = nil
+local prevFallbackDiamonds = nil
 local history = {}
 local head = 1
 local tail = 0
 local windowTotal = 0
-local currentStatus = "Opening Large Gift Bags"
-local statusColor = Color3.fromRGB(64, 222, 164)
 
 local function recordOpen(amount)
 	tail += 1
@@ -306,7 +656,6 @@ local function recordOpen(amount)
 		count = amount,
 	}
 	windowTotal += amount
-	totalOpened += amount
 end
 
 local function pruneHistory(now)
@@ -324,7 +673,7 @@ local function pruneHistory(now)
 	end
 end
 
--- Separate UI refresh loop
+-- Separate UI refresh loop (1 second)
 task.spawn(function()
 	while true do
 		local now = os.clock()
@@ -334,21 +683,104 @@ task.spawn(function()
 		local effectiveSeconds = math.min(math.max(elapsed, 1), 600)
 		local perMin = windowTotal / (effectiveSeconds / 60)
 
-		statusValue.Text = currentStatus
-		statusValue.TextColor3 = statusColor
-		rateValue.Text = formatNumber(perMin) .. " bags/min"
-		windowValue.Text = formatNumber(windowTotal)
-		totalValue.Text = formatNumber(totalOpened)
-		timeValue.Text = formatTime(elapsed)
+		local counts, fruits, potions, enchants, fallbackDiamonds = getInventoryCounts()
+		if counts and fruits and potions and enchants then
+			if prevCounts and prevFruits and prevPotions and prevEnchants then
+				local changed = false
+				for k, v in pairs(counts) do
+					if v ~= prevCounts[k] then
+						changed = true
+						break
+					end
+				end
+				if not changed then
+					for k, v in pairs(fruits) do
+						if v ~= prevFruits[k] then
+							changed = true
+							break
+						end
+					end
+				end
+				if not changed then
+					for k, v in pairs(potions) do
+						if v ~= prevPotions[k] then
+							changed = true
+							break
+						end
+					end
+				end
+				if not changed then
+					for k, v in pairs(enchants) do
+						if v ~= prevEnchants[k] then
+							changed = true
+							break
+						end
+					end
+				end
+				if changed then
+					lastActivity = now
+					lastErrored = false
+				end
+			end
+			prevCounts = counts
+			prevFruits = fruits
+			prevPotions = potions
+			prevEnchants = enchants
 
-		local diamonds = getDiamonds()
-		if diamonds ~= nil then
-			diamondsValue.Text = formatNumber(diamonds)
+			giftBagsValue.Text = formatNumber(counts["Large Gift Bag"])
+			diamondsValue.Text = formatNumber(counts["Diamonds"])
+
+			for itemId, label in pairs(miscLabels) do
+				label.Text = formatNumber(counts[itemId] or 0)
+			end
+			for itemId, label in pairs(fruitLabels) do
+				label.Text = formatNumber(fruits[itemId] or 0)
+			end
+			for itemId, label in pairs(potionLabels) do
+				label.Text = formatNumber(potions[itemId] or 0)
+			end
+			for itemId, label in pairs(enchantLabels) do
+				label.Text = formatNumber(enchants[itemId] or 0)
+			end
 		else
-			diamondsValue.Text = "N/A"
+			if prevFallbackDiamonds ~= nil and fallbackDiamonds ~= nil and fallbackDiamonds ~= prevFallbackDiamonds then
+				lastActivity = now
+				lastErrored = false
+			end
+			prevFallbackDiamonds = fallbackDiamonds
+
+			giftBagsValue.Text = "N/A"
+			diamondsValue.Text = fallbackDiamonds ~= nil and formatNumber(fallbackDiamonds) or "N/A"
+
+			for _, label in pairs(miscLabels) do
+				label.Text = "N/A"
+			end
+			for _, label in pairs(fruitLabels) do
+				label.Text = "N/A"
+			end
+			for _, label in pairs(potionLabels) do
+				label.Text = "N/A"
+			end
+			for _, label in pairs(enchantLabels) do
+				label.Text = "N/A"
+			end
 		end
 
-		task.wait(0.5)
+		if now - lastActivity >= 5 then
+			statusValue.Text = "IDLE"
+			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+		elseif lastErrored and (now - lastErrorTime) < 5 then
+			statusValue.Text = "Error - Retrying"
+			statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		else
+			statusValue.Text = "Opening Large Gift Bags"
+			statusValue.TextColor3 = Color3.fromRGB(64, 222, 164)
+		end
+
+		rateValue.Text = formatNumber(perMin) .. " bags/min"
+		timeValue.Text = formatTime(elapsed)
+
+		task.wait(1)
 	end
 end)
 
@@ -360,14 +792,11 @@ while true do
 
 	if ok and result ~= false then
 		recordOpen(100)
-		currentStatus = "Opening Large Gift Bags"
-		statusColor = Color3.fromRGB(64, 222, 164)
-	elseif ok then
-		currentStatus = "Waiting (Rejected)"
-		statusColor = Color3.fromRGB(245, 190, 90)
-	else
-		currentStatus = "Error - Retrying"
-		statusColor = Color3.fromRGB(245, 115, 115)
+		lastActivity = os.clock()
+		lastErrored = false
+	elseif not ok then
+		lastErrored = true
+		lastErrorTime = os.clock()
 	end
 
 	local camera = workspace.CurrentCamera
