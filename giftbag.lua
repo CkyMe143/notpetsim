@@ -51,16 +51,13 @@ end
 local potionMap = {
 	["Coins"] = "Coins II",
 	["Damage"] = "Damage II",
-	["Lucky Egg"] = "Lucky Eggs",
-	["Lucky Eggs"] = "Lucky Eggs",
+	["Lucky"] = "Lucky II",
 }
 
 local enchantMap = {
 	["Coins"] = "Coins II",
 	["Criticals"] = "Criticals II",
 	["Diamonds"] = "Diamonds II",
-	["Lucky Egg"] = "Lucky Eggs II",
-	["Lucky Eggs"] = "Lucky Eggs II",
 	["Speed"] = "Walkspeed",
 	["Walkspeed"] = "Walkspeed",
 	["Strong Pets"] = "Strong Pets II",
@@ -90,7 +87,7 @@ local function getInventoryCounts()
 	local potions = {
 		["Coins II"] = 0,
 		["Damage II"] = 0,
-		["Lucky Eggs"] = 0,
+		["Lucky"] = 0,
 	}
 
 	local enchants = {
@@ -698,7 +695,7 @@ local potionLabels = {}
 local potionRow, potionGrid = createCategoryRow(15, 0.088, 3)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Coins II", 1)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Damage II", 2)
-addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky Eggs", 3)
+addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky", 3)
 
 createSubtleDivider(16)
 
