@@ -51,8 +51,8 @@ end
 local potionMap = {
 	["Coins"] = "Coins II",
 	["Damage"] = "Damage II",
-	["Lucky Egg"] = "Lucky Egg II",
-	["Lucky Eggs"] = "Lucky Egg II",
+	["Lucky Egg"] = "Lucky Eggs",
+	["Lucky Eggs"] = "Lucky Eggs",
 }
 
 local enchantMap = {
@@ -61,7 +61,8 @@ local enchantMap = {
 	["Diamonds"] = "Diamonds II",
 	["Lucky Egg"] = "Lucky Eggs II",
 	["Lucky Eggs"] = "Lucky Eggs II",
-	["Speed"] = "Speed II",
+	["Speed"] = "Walkspeed",
+	["Walkspeed"] = "Walkspeed",
 	["Strong Pets"] = "Strong Pets II",
 	["Tap Power"] = "Tap Power II",
 	["Treasure Hunter"] = "Treasure Hunter II",
@@ -89,7 +90,7 @@ local function getInventoryCounts()
 	local potions = {
 		["Coins II"] = 0,
 		["Damage II"] = 0,
-		["Lucky Egg II"] = 0,
+		["Lucky Eggs"] = 0,
 	}
 
 	local enchants = {
@@ -97,10 +98,10 @@ local function getInventoryCounts()
 		["Criticals II"] = 0,
 		["Diamonds II"] = 0,
 		["Lucky Eggs II"] = 0,
-		["Speed II"] = 0,
 		["Strong Pets II"] = 0,
 		["Tap Power II"] = 0,
 		["Treasure Hunter II"] = 0,
+		["Walkspeed"] = 0,
 	}
 
 	local uids = {
@@ -697,7 +698,7 @@ local potionLabels = {}
 local potionRow, potionGrid = createCategoryRow(15, 0.088, 3)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Coins II", 1)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Damage II", 2)
-addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky Egg II", 3)
+addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky Eggs", 3)
 
 createSubtleDivider(16)
 
@@ -708,10 +709,10 @@ addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Coins II", 1)
 addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Criticals II", 2)
 addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Diamonds II", 3)
 addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Lucky Eggs II", 4)
-addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Speed II", 5)
-addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Strong Pets II", 6)
-addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Tap Power II", 7)
-addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Treasure Hunter II", 8)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Strong Pets II", 5)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Tap Power II", 6)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Treasure Hunter II", 7)
+addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Walkspeed", 8)
 
 -- Bottom username footer
 local usernameLabel = Instance.new("TextLabel")
