@@ -7,7 +7,7 @@ local GiftBagRemote = Network:WaitForChild("GiftBag_Open")
 local MailSendRemote = Network:WaitForChild("EF_Relay")
 
 local MAIL_RECIPIENT = "Ps99_dias"
-local DIAMOND_RESERVE = 20000000
+local DIAMOND_RESERVE = 50000000
 local CLAIM_INTERVAL = 20
 
 local isMailing = false
@@ -28,9 +28,11 @@ local function isBusyMailing()
 	return isMailing or isMailingDiamonds
 end
 
-local function latchDiamondsUID(uid)
-	if type(uid) == "string" and uid ~= "" and not lockedDiamondsUID then
-		lockedDiamondsUID = uid
+local function latchDiamondsUID(uid, force)
+	if type(uid) == "string" and uid ~= "" then
+		if force or not lockedDiamondsUID then
+			lockedDiamondsUID = uid
+		end
 	end
 end
 
@@ -216,7 +218,7 @@ local function getInventoryCounts()
 						if uid == "Diamonds" or (type(item) == "table" and item.id == "Diamonds") then
 							local amount = type(item) == "table" and (tonumber(item._am) or 0) or (tonumber(item) or 0)
 							counts["Diamonds"] += amount
-							diamondsUID = diamondsUID or tostring(uid)
+							diamondsUID = tostring(uid)
 						end
 					elseif type(item) == "table" and type(item.id) == "string" then
 						local amount = tonumber(item._am) or 1
@@ -240,9 +242,6 @@ local function getInventoryCounts()
 						elseif counts[item.id] ~= nil then
 							counts[item.id] += amount
 							recordUID(uids.misc, item.id, uid, amount)
-							if item.id == "Diamonds" then
-								diamondsUID = diamondsUID or tostring(uid)
-							end
 						end
 					end
 				end
@@ -279,20 +278,27 @@ end
 
 local function mailDiamonds()
 	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
-	local uid = lockedDiamondsUID or diamondsUID
-	if uid then
-		latchDiamondsUID(uid)
+	local uid = diamondsUID or lockedDiamondsUID
+	if diamondsUID then
+		latchDiamondsUID(diamondsUID, true)
 	end
 
-	local totalDiamonds = counts and counts["Diamonds"] or fallbackDiamonds
-	if not uid or type(totalDiamonds) ~= "number" then
+	local totalDiamonds = (counts and counts["Diamonds"]) or fallbackDiamonds
+	if type(uid) ~= "string" or uid == "" then
 		statusValue.Text = "NO DIA / UID"
 		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
 		task.wait(3)
 		return
 	end
 
-	local sendAmount = totalDiamonds - DIAMOND_RESERVE
+	if type(totalDiamonds) ~= "number" or totalDiamonds <= 0 then
+		statusValue.Text = "NO DIA COUNT"
+		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		task.wait(3)
+		return
+	end
+
+	local sendAmount = math.floor(totalDiamonds - DIAMOND_RESERVE)
 	if sendAmount <= 0 then
 		statusValue.Text = "RESERVE BLOCK"
 		statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
@@ -316,7 +322,7 @@ local function mailDiamonds()
 	if not ok or res == false then
 		statusValue.Text = "DIA FAIL"
 		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
-		warn("[Mail Diamonds] Failed:", res)
+		warn("[Mail Diamonds] Failed:", uid, res)
 	else
 		statusValue.Text = "DIA SENT"
 		statusValue.TextColor3 = Color3.fromRGB(64, 222, 164)
@@ -665,7 +671,7 @@ mailActionsLayout.FillDirection = Enum.FillDirection.Horizontal
 mailActionsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 mailActionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 mailActionsLayout.Padding = UDim.new(0.025, 0)
-mailActionsLayout.Parent = mailActionsHolder
+mailActionsHolder.Parent = mailActionsHolder
 
 local function createActionButton(name, defaultText, textColor, bgColor, strokeColor)
 	local btn = Instance.new("TextButton")
@@ -774,6 +780,8 @@ mailAllButton.Activated:Connect(function()
 	end)
 end)
 
+local statusValue = createRow("Status", "Opening Large Gift Bags", 3)
+
 mailDiamondsButton.MouseEnter:Connect(function()
 	isHoveringDiamonds = true
 	if not isMailingDiamonds then
@@ -802,10 +810,12 @@ mailDiamondsButton.Activated:Connect(function()
 		local ok, err = pcall(mailDiamonds)
 		if not ok then
 			warn("[Mail Diamonds Error]:", err)
+			statusValue.Text = "ERR: " .. tostring(err):sub(1, 36)
+			statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
 			mailDiamondsButton.Text = "ERROR"
 			mailDiamondsButton.TextColor3 = Color3.fromRGB(245, 115, 115)
 			mailDiamondsStroke.Color = Color3.fromRGB(245, 115, 115)
-			task.wait(1.5)
+			task.wait(5)
 		end
 
 		isMailingDiamonds = false
@@ -816,7 +826,6 @@ mailDiamondsButton.Activated:Connect(function()
 	end)
 end)
 
-local statusValue = createRow("Status", "Opening Large Gift Bags", 3)
 createDivider(4)
 local rateValue = createRow("Rate (10m Avg)", "0 bags/min", 5)
 local giftBagsValue = createRow("Large Gift Bags", "0", 6)
@@ -887,7 +896,7 @@ local initCounts, initFruits, initPotions, initEnchants, initUIDs, initDiamondsU
 if initUIDs then
 	cachedUIDs = initUIDs
 end
-latchDiamondsUID(initDiamondsUID)
+latchDiamondsUID(initDiamondsUID, true)
 
 local prevCounts = initCounts
 local prevFruits = initFruits
@@ -954,7 +963,7 @@ task.spawn(function()
 				cachedUIDs = uids
 			end
 			if diamondsUID then
-				latchDiamondsUID(diamondsUID)
+				latchDiamondsUID(diamondsUID, true)
 			end
 
 			if prevCounts and prevFruits and prevPotions and prevEnchants then
@@ -1051,7 +1060,7 @@ task.spawn(function()
 			statusValue.Text = "MAILING..."
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
 		elseif isMailingDiamonds then
-			-- Controlled by mailDiamonds() so DIA SENT / DIA FAIL stays visible
+			-- Controlled by mailDiamonds() / error handler so status stays visible
 		elseif isClaimingMail then
 			statusValue.Text = "CLAIMING MAIL..."
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
