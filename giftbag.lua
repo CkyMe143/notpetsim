@@ -276,19 +276,25 @@ end
 
 local function mailDiamonds()
 	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
-	local uid = DIAMOND_UID_OVERRIDE or diamondsUID or cachedDiamondsUID
+	local uid = DIAMOND_UID_OVERRIDE or diamondsUID
 	local totalDiamonds = counts and counts["Diamonds"] or fallbackDiamonds
-	local sendAmount = (type(totalDiamonds) == "number") and (totalDiamonds - DIAMOND_RESERVE) or 0
+	if not uid or type(totalDiamonds) ~= "number" then
+		statusValue.Text = "NO DIA / UID"
+		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		task.wait(3)
+		return
+	end
 
-	warn("[Mail Diamonds] payload:", MAIL_RECIPIENT, "Currency", tostring(uid), sendAmount)
-	if not uid then
-		warn("[Mail Diamonds] Could not find Diamonds UID under Currency.")
+	local sendAmount = totalDiamonds - DIAMOND_RESERVE
+	if sendAmount <= 0 then
+		statusValue.Text = "RESERVE BLOCK"
+		statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+		task.wait(3)
 		return
 	end
-	if type(totalDiamonds) ~= "number" or sendAmount <= 0 then
-		warn("[Mail Diamonds] Not enough Diamonds above reserve.")
-		return
-	end
+
+	statusValue.Text = "SENDING DIA..."
+	statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
 
 	local ok, res = pcall(function()
 		return MailSendRemote:InvokeServer(
@@ -299,10 +305,17 @@ local function mailDiamonds()
 			sendAmount
 		)
 	end)
-	warn("[Mail Diamonds] result:", ok, typeof(res), tostring(res))
+
 	if not ok or res == false then
-		warn("[Mail Diamonds] Failed to send Diamonds", res)
+		statusValue.Text = "DIA FAIL"
+		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		warn("[Mail Diamonds] Failed:", res)
+	else
+		statusValue.Text = "DIA SENT"
+		statusValue.TextColor3 = Color3.fromRGB(64, 222, 164)
 	end
+
+	task.wait(3)
 end
 
 local function mailAll()
@@ -830,7 +843,7 @@ createSubtleDivider(14)
 local potionLabels = {}
 local potionRow, potionGrid = createCategoryRow(15, 0.088, 3)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Coins II", 1)
-addCategoryCard(potionRow, potionGrid, potionLabels, "Damage II", 2)
+addCategoryCard(potionRow, fruitGrid, potionLabels, "Damage II", 2)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky", 3)
 
 createSubtleDivider(16)
@@ -1032,8 +1045,7 @@ task.spawn(function()
 			statusValue.Text = "MAILING..."
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
 		elseif isMailingDiamonds then
-			statusValue.Text = "MAILING DIAMONDS..."
-			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+			-- Controlled by mailDiamonds() so DIA SENT / DIA FAIL stays visible
 		elseif isClaimingMail then
 			statusValue.Text = "CLAIMING MAIL..."
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
