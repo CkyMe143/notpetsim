@@ -276,6 +276,15 @@ local function getInventoryCounts()
 	return nil, nil, nil, nil, nil, nil, leaderDiamonds
 end
 
+local statusValue
+
+local function setStatus(text, color)
+	if statusValue then
+		statusValue.Text = text
+		statusValue.TextColor3 = color
+	end
+end
+
 local function mailDiamonds()
 	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
 	local uid = diamondsUID or lockedDiamondsUID
@@ -285,29 +294,25 @@ local function mailDiamonds()
 
 	local totalDiamonds = (counts and counts["Diamonds"]) or fallbackDiamonds
 	if type(uid) ~= "string" or uid == "" then
-		statusValue.Text = "NO DIA / UID"
-		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		setStatus("NO DIA / UID", Color3.fromRGB(245, 115, 115))
 		task.wait(3)
 		return
 	end
 
 	if type(totalDiamonds) ~= "number" or totalDiamonds <= 0 then
-		statusValue.Text = "NO DIA COUNT"
-		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		setStatus("NO DIA COUNT", Color3.fromRGB(245, 115, 115))
 		task.wait(3)
 		return
 	end
 
 	local sendAmount = math.floor(totalDiamonds - DIAMOND_RESERVE)
 	if sendAmount <= 0 then
-		statusValue.Text = "RESERVE BLOCK"
-		statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+		setStatus("RESERVE BLOCK", Color3.fromRGB(245, 190, 90))
 		task.wait(3)
 		return
 	end
 
-	statusValue.Text = "SENDING DIA..."
-	statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+	setStatus("SENDING DIA...", Color3.fromRGB(245, 190, 90))
 
 	local ok, res = pcall(function()
 		return MailSendRemote:InvokeServer(
@@ -320,12 +325,10 @@ local function mailDiamonds()
 	end)
 
 	if not ok or res == false then
-		statusValue.Text = "DIA FAIL"
-		statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+		setStatus("DIA FAIL", Color3.fromRGB(245, 115, 115))
 		warn("[Mail Diamonds] Failed:", uid, res)
 	else
-		statusValue.Text = "DIA SENT"
-		statusValue.TextColor3 = Color3.fromRGB(64, 222, 164)
+		setStatus("DIA SENT", Color3.fromRGB(64, 222, 164))
 	end
 
 	task.wait(3)
@@ -671,7 +674,7 @@ mailActionsLayout.FillDirection = Enum.FillDirection.Horizontal
 mailActionsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 mailActionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 mailActionsLayout.Padding = UDim.new(0.025, 0)
-mailActionsHolder.Parent = mailActionsHolder
+mailActionsLayout.Parent = mailActionsHolder
 
 local function createActionButton(name, defaultText, textColor, bgColor, strokeColor)
 	local btn = Instance.new("TextButton")
@@ -735,6 +738,8 @@ local mailDiamondsButton, mailDiamondsStroke = createActionButton(
 	defaultDiamondTextColor
 )
 
+statusValue = createRow("Status", "Opening Large Gift Bags", 3)
+
 local isHoveringMail = false
 local isHoveringDiamonds = false
 
@@ -780,8 +785,6 @@ mailAllButton.Activated:Connect(function()
 	end)
 end)
 
-local statusValue = createRow("Status", "Opening Large Gift Bags", 3)
-
 mailDiamondsButton.MouseEnter:Connect(function()
 	isHoveringDiamonds = true
 	if not isMailingDiamonds then
@@ -810,8 +813,7 @@ mailDiamondsButton.Activated:Connect(function()
 		local ok, err = pcall(mailDiamonds)
 		if not ok then
 			warn("[Mail Diamonds Error]:", err)
-			statusValue.Text = "ERR: " .. tostring(err):sub(1, 36)
-			statusValue.TextColor3 = Color3.fromRGB(245, 115, 115)
+			setStatus("ERR: " .. tostring(err):sub(1, 36), Color3.fromRGB(245, 115, 115))
 			mailDiamondsButton.Text = "ERROR"
 			mailDiamondsButton.TextColor3 = Color3.fromRGB(245, 115, 115)
 			mailDiamondsStroke.Color = Color3.fromRGB(245, 115, 115)
@@ -1057,19 +1059,15 @@ task.spawn(function()
 		end
 
 		if isMailing then
-			statusValue.Text = "MAILING..."
-			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+			setStatus("MAILING...", Color3.fromRGB(245, 190, 90))
 		elseif isMailingDiamonds then
 			-- Controlled by mailDiamonds() / error handler so status stays visible
 		elseif isClaimingMail then
-			statusValue.Text = "CLAIMING MAIL..."
-			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+			setStatus("CLAIMING MAIL...", Color3.fromRGB(245, 190, 90))
 		elseif (inventoryReadable and currentBags <= 0) or (now - lastActivity >= 5) then
-			statusValue.Text = "IDLE"
-			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+			setStatus("IDLE", Color3.fromRGB(245, 190, 90))
 		else
-			statusValue.Text = "Opening Large Gift Bags"
-			statusValue.TextColor3 = Color3.fromRGB(64, 222, 164)
+			setStatus("Opening Large Gift Bags", Color3.fromRGB(64, 222, 164))
 		end
 
 		rateValue.Text = formatNumber(perMin) .. " bags/min"
