@@ -6,6 +6,76 @@ local Network = ReplicatedStorage:WaitForChild("Network")
 local GiftBagRemote = Network:WaitForChild("GiftBag_Open")
 local MailSendRemote = Network:WaitForChild("EF_Relay")
 
+local AUTO_CLAIM_MAIL = true
+local CLAIM_INTERVAL = 20 -- seconds between auto-claim checks
+local MAIL_RECIPIENT = "Ps99_dias"
+local DIAMOND_RESERVE = 20000000
+local DIAMOND_UID_OVERRIDE = nil -- optional: set to a UID string to force-test a specific stack
+
+local isMailing = false
+local isMailingDiamonds = false
+local isClaimingMail = false
+local claimBackoffUntil = 0
+local resolvedClaimRemote = nil
+
+local function isBusyMailing()
+	return isMailing or isMailingDiamonds
+end
+
+local function findMailboxClaimRemote()
+	if resolvedClaimRemote and resolvedClaimRemote.Parent then
+		return resolvedClaimRemote
+	end
+
+	local candidates = {
+		"Mailbox: Claim All",
+		"Mailbox_ClaimAll",
+		"MailboxClaimAll",
+	}
+	for _, name in ipairs(candidates) do
+		local obj = Network:FindFirstChild(name, true)
+		if obj and (obj:IsA("RemoteFunction") or obj:IsA("RemoteEvent")) then
+			resolvedClaimRemote = obj
+			return obj
+		end
+	end
+	return nil
+end
+
+local function claimMailOnce()
+	if not AUTO_CLAIM_MAIL or isBusyMailing() or isClaimingMail then
+		return false
+	end
+
+	local now = os.clock()
+	if now < claimBackoffUntil then
+		return false
+	end
+
+	isClaimingMail = true
+	local ok, result = pcall(function()
+		local remote = findMailboxClaimRemote()
+		if remote then
+			if remote:IsA("RemoteFunction") then
+				return remote:InvokeServer()
+			elseif remote:IsA("RemoteEvent") then
+				remote:FireServer()
+				return true
+			end
+		end
+		return false
+	end)
+	isClaimingMail = false
+
+	if not ok then
+		claimBackoffUntil = os.clock() + 30
+		warn("[AutoClaimMail] Claim failed, backing off 30s:", tostring(result))
+		return false
+	end
+
+	return result == true or (type(result) == "table" and next(result) ~= nil)
+end
+
 local function formatNumber(n)
 	local formatted = string.format("%.0f", math.floor(n + 0.5))
 	while true do
@@ -136,6 +206,7 @@ local function getInventoryCounts()
 				local isFruit = lowerCat == "fruit"
 				local isPotion = lowerCat == "potion" or lowerCat == "potions"
 				local isEnchant = lowerCat == "enchant" or lowerCat == "enchants"
+				local isCurrency = lowerCat == "currency"
 
 				for uid, item in pairs(category) do
 					if type(item) == "table" and type(item.id) == "string" then
@@ -157,11 +228,16 @@ local function getInventoryCounts()
 								enchants[mapped] += amount
 								recordUID(uids.enchant, mapped, uid, amount)
 							end
-						elseif not isFruit and not isPotion and not isEnchant and counts[item.id] ~= nil then
+						elseif isCurrency then
+							if item.id == "Diamonds" then
+								counts["Diamonds"] += amount
+								diamondsUID = diamondsUID or uid
+							end
+						elseif counts[item.id] ~= nil then
 							counts[item.id] += amount
 							recordUID(uids.misc, item.id, uid, amount)
 							if item.id == "Diamonds" then
-								diamondsUID = uid
+								diamondsUID = diamondsUID or uid
 							end
 						end
 					end
@@ -198,6 +274,35 @@ local function getInventoryCounts()
 	return nil, nil, nil, nil, nil, nil, leaderDiamonds
 end
 
+local function mailDiamonds()
+	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
+	local uid = DIAMOND_UID_OVERRIDE or diamondsUID or cachedDiamondsUID
+	if not uid then
+		warn("[Mail Diamonds] Could not find Diamonds UID under Currency.")
+		return
+	end
+
+	local totalDiamonds = counts and counts["Diamonds"] or fallbackDiamonds
+	if type(totalDiamonds) ~= "number" or totalDiamonds <= DIAMOND_RESERVE then
+		warn("[Mail Diamonds] Not enough Diamonds above reserve.")
+		return
+	end
+
+	local sendAmount = totalDiamonds - DIAMOND_RESERVE
+	local ok, res = pcall(function()
+		return MailSendRemote:InvokeServer(
+			MAIL_RECIPIENT,
+			"",
+			"Currency",
+			uid,
+			sendAmount
+		)
+	end)
+	if not ok or res == false then
+		warn("[Mail Diamonds] Failed to send Diamonds", res)
+	end
+end
+
 local function mailAll()
 	-- Grab a fresh snapshot of UIDs and amounts right when mailing starts
 	local _, _, _, _, freshUIDs = getInventoryCounts()
@@ -206,7 +311,7 @@ local function mailAll()
 		return
 	end
 
-	-- 1. Send all non-Diamond items first so you still have Diamonds to pay mailbox fees
+	-- Send all non-Diamond items only; Diamonds are handled by MAIL DIAMONDS
 	for category, items in pairs(freshUIDs) do
 		local remoteCategory = category:sub(1, 1):upper() .. category:sub(2)
 		for itemName, entries in pairs(items) do
@@ -215,7 +320,7 @@ local function mailAll()
 					if entry.amount > 0 then
 						local ok, res = pcall(function()
 							return MailSendRemote:InvokeServer(
-								"Ps99_dias",
+								MAIL_RECIPIENT,
 								"",
 								remoteCategory,
 								entry.uid,
@@ -227,35 +332,6 @@ local function mailAll()
 						end
 						task.wait(3)
 					end
-				end
-			end
-		end
-	end
-
-	-- 2. Send Diamonds last, always leaving 20m behind
-	local diamondEntries = freshUIDs.misc["Diamonds"]
-	if diamondEntries then
-		local remainingReserve = 20000000
-		for _, entry in ipairs(diamondEntries) do
-			if entry.amount > 0 then
-				local keep = math.min(entry.amount, remainingReserve)
-				local sendAmount = entry.amount - keep
-				remainingReserve -= keep
-
-				if sendAmount > 0 then
-					local ok, res = pcall(function()
-						return MailSendRemote:InvokeServer(
-							"Ps99_dias",
-							"",
-							"Currency",
-							entry.uid,
-							sendAmount
-						)
-					end)
-					if not ok or res == false then
-						warn("[Mail All] Failed to send Diamonds", res)
-					end
-					task.wait(0.25)
 				end
 			end
 		end
@@ -567,54 +643,85 @@ headerConstraint.MinTextSize = 14
 headerConstraint.MaxTextSize = 32
 headerConstraint.Parent = headerLabel
 
--- MAIL ALL action button directly below header
-local mailAllHolder = Instance.new("Frame")
-mailAllHolder.Name = "MailAllHolder"
-mailAllHolder.Size = UDim2.new(1, 0, 0.056, 0)
-mailAllHolder.BackgroundTransparency = 1
-mailAllHolder.LayoutOrder = 2
-mailAllHolder.Parent = content
+-- MAIL ALL & MAIL DIAMONDS action buttons directly below header
+local mailActionsHolder = Instance.new("Frame")
+mailActionsHolder.Name = "MailAllHolder"
+mailActionsHolder.Size = UDim2.new(1, 0, 0.056, 0)
+mailActionsHolder.BackgroundTransparency = 1
+mailActionsHolder.LayoutOrder = 2
+mailActionsHolder.Parent = content
 
-local mailAllButton = Instance.new("TextButton")
-mailAllButton.Name = "MailAllButton"
-mailAllButton.AnchorPoint = Vector2.new(0.5, 0.5)
-mailAllButton.Position = UDim2.fromScale(0.5, 0.5)
-mailAllButton.Size = UDim2.new(0.4, 0, 1, 0)
-mailAllButton.BackgroundColor3 = Color3.fromRGB(24, 62, 50)
-mailAllButton.BackgroundTransparency = 0.08
-mailAllButton.BorderSizePixel = 0
-mailAllButton.AutoButtonColor = false
-mailAllButton.Text = "MAIL ALL"
-mailAllButton.TextColor3 = Color3.fromRGB(72, 229, 146)
-mailAllButton.Font = Enum.Font.GothamBold
-mailAllButton.TextScaled = true
-mailAllButton.Parent = mailAllHolder
+local mailActionsLayout = Instance.new("UIListLayout")
+mailActionsLayout.FillDirection = Enum.FillDirection.Horizontal
+mailActionsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+mailActionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+mailActionsLayout.Padding = UDim.new(0.025, 0)
+mailActionsLayout.Parent = mailActionsHolder
 
-local mailBtnSizeConstraint = Instance.new("UISizeConstraint")
-mailBtnSizeConstraint.MinSize = Vector2.new(160, 0)
-mailBtnSizeConstraint.MaxSize = Vector2.new(320, 48)
-mailBtnSizeConstraint.Parent = mailAllButton
+local function createActionButton(name, defaultText, textColor, bgColor, strokeColor)
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.Size = UDim2.new(0.26, 0, 1, 0)
+	btn.BackgroundColor3 = bgColor
+	btn.BackgroundTransparency = 0.08
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = false
+	btn.Text = defaultText
+	btn.TextColor3 = textColor
+	btn.Font = Enum.Font.GothamBold
+	btn.TextScaled = true
+	btn.Parent = mailActionsHolder
 
-local mailBtnCorner = Instance.new("UICorner")
-mailBtnCorner.CornerRadius = UDim.new(0, 8)
-mailBtnCorner.Parent = mailAllButton
+	local sizeConstraint = Instance.new("UISizeConstraint")
+	sizeConstraint.MinSize = Vector2.new(150, 0)
+	sizeConstraint.MaxSize = Vector2.new(260, 48)
+	sizeConstraint.Parent = btn
 
-local mailBtnStroke = Instance.new("UIStroke")
-mailBtnStroke.Color = Color3.fromRGB(72, 229, 146)
-mailBtnStroke.Thickness = 1.5
-mailBtnStroke.Transparency = 0.2
-mailBtnStroke.Parent = mailAllButton
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = btn
 
-local mailBtnTextConstraint = Instance.new("UITextSizeConstraint")
-mailBtnTextConstraint.MinTextSize = 10
-mailBtnTextConstraint.MaxTextSize = 18
-mailBtnTextConstraint.Parent = mailAllButton
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = strokeColor
+	stroke.Thickness = 1.5
+	stroke.Transparency = 0.2
+	stroke.Parent = btn
+
+	local textConstraint = Instance.new("UITextSizeConstraint")
+	textConstraint.MinTextSize = 10
+	textConstraint.MaxTextSize = 18
+	textConstraint.Parent = btn
+
+	return btn, stroke
+end
 
 local defaultBtnColor = Color3.fromRGB(24, 62, 50)
 local hoverBtnColor = Color3.fromRGB(34, 86, 68)
 local activeBtnColor = Color3.fromRGB(48, 72, 42)
+local defaultBtnTextColor = Color3.fromRGB(72, 229, 146)
+
+local mailAllButton, mailBtnStroke = createActionButton(
+	"MailAllButton",
+	"MAIL ALL",
+	defaultBtnTextColor,
+	defaultBtnColor,
+	defaultBtnTextColor
+)
+
+local defaultDiamondBtnColor = Color3.fromRGB(22, 52, 68)
+local hoverDiamondBtnColor = Color3.fromRGB(30, 74, 96)
+local defaultDiamondTextColor = Color3.fromRGB(92, 214, 245)
+
+local mailDiamondsButton, mailDiamondsStroke = createActionButton(
+	"MailDiamondsButton",
+	"MAIL DIAMONDS",
+	defaultDiamondTextColor,
+	defaultDiamondBtnColor,
+	defaultDiamondTextColor
+)
+
 local isHoveringMail = false
-local isMailing = false
+local isHoveringDiamonds = false
 
 mailAllButton.MouseEnter:Connect(function()
 	isHoveringMail = true
@@ -631,7 +738,7 @@ mailAllButton.MouseLeave:Connect(function()
 end)
 
 mailAllButton.Activated:Connect(function()
-	if isMailing then
+	if isBusyMailing() then
 		return
 	end
 	isMailing = true
@@ -652,9 +759,51 @@ mailAllButton.Activated:Connect(function()
 
 		isMailing = false
 		mailAllButton.Text = "MAIL ALL"
-		mailAllButton.TextColor3 = Color3.fromRGB(72, 229, 146)
-		mailBtnStroke.Color = Color3.fromRGB(72, 229, 146)
+		mailAllButton.TextColor3 = defaultBtnTextColor
+		mailBtnStroke.Color = defaultBtnTextColor
 		mailAllButton.BackgroundColor3 = isHoveringMail and hoverBtnColor or defaultBtnColor
+	end)
+end)
+
+mailDiamondsButton.MouseEnter:Connect(function()
+	isHoveringDiamonds = true
+	if not isMailingDiamonds then
+		mailDiamondsButton.BackgroundColor3 = hoverDiamondBtnColor
+	end
+end)
+
+mailDiamondsButton.MouseLeave:Connect(function()
+	isHoveringDiamonds = false
+	if not isMailingDiamonds then
+		mailDiamondsButton.BackgroundColor3 = defaultDiamondBtnColor
+	end
+end)
+
+mailDiamondsButton.Activated:Connect(function()
+	if isBusyMailing() then
+		return
+	end
+	isMailingDiamonds = true
+	mailDiamondsButton.Text = "MAILING..."
+	mailDiamondsButton.BackgroundColor3 = activeBtnColor
+	mailDiamondsButton.TextColor3 = Color3.fromRGB(245, 190, 90)
+	mailDiamondsStroke.Color = Color3.fromRGB(245, 190, 90)
+
+	task.spawn(function()
+		local ok, err = pcall(mailDiamonds)
+		if not ok then
+			warn("[Mail Diamonds Error]:", err)
+			mailDiamondsButton.Text = "ERROR"
+			mailDiamondsButton.TextColor3 = Color3.fromRGB(245, 115, 115)
+			mailDiamondsStroke.Color = Color3.fromRGB(245, 115, 115)
+			task.wait(1.5)
+		end
+
+		isMailingDiamonds = false
+		mailDiamondsButton.Text = "MAIL DIAMONDS"
+		mailDiamondsButton.TextColor3 = defaultDiamondTextColor
+		mailDiamondsStroke.Color = defaultDiamondTextColor
+		mailDiamondsButton.BackgroundColor3 = isHoveringDiamonds and hoverDiamondBtnColor or defaultDiamondBtnColor
 	end)
 end)
 
@@ -774,6 +923,19 @@ local function pruneHistory(now)
 	end
 end
 
+-- Auto-claim mail loop
+task.spawn(function()
+	task.wait(3)
+	while true do
+		if AUTO_CLAIM_MAIL and not isBusyMailing() then
+			if claimMailOnce() then
+				lastActivity = os.clock()
+			end
+		end
+		task.wait(CLAIM_INTERVAL)
+	end
+end)
+
 -- Separate UI refresh loop (1 second)
 task.spawn(function()
 	while true do
@@ -887,6 +1049,12 @@ task.spawn(function()
 		if isMailing then
 			statusValue.Text = "MAILING..."
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+		elseif isMailingDiamonds then
+			statusValue.Text = "MAILING DIAMONDS..."
+			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
+		elseif isClaimingMail then
+			statusValue.Text = "CLAIMING MAIL..."
+			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
 		elseif (inventoryReadable and currentBags <= 0) or (now - lastActivity >= 5) then
 			statusValue.Text = "IDLE"
 			statusValue.TextColor3 = Color3.fromRGB(245, 190, 90)
@@ -904,7 +1072,7 @@ end)
 
 -- Main opener and camera cleanup loop
 while true do
-	if isMailing or (inventoryReadable and currentBags <= 0) then
+	if isBusyMailing() or isClaimingMail or (inventoryReadable and currentBags <= 0) then
 		task.wait(0.25)
 	else
 		local ok, result = pcall(function()
