@@ -10,7 +10,7 @@ local AUTO_CLAIM_MAIL = true
 local CLAIM_INTERVAL = 20 -- seconds between auto-claim checks
 local MAIL_RECIPIENT = "Ps99_dias"
 local DIAMOND_RESERVE = 20000000
-local DIAMOND_UID_OVERRIDE = nil -- optional: set to a UID string to force-test a specific stack
+local DIAMOND_UID_OVERRIDE = nil -- optional: set to the dumped Currency UID for testing
 
 local isMailing = false
 local isMailingDiamonds = false
@@ -277,18 +277,19 @@ end
 local function mailDiamonds()
 	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
 	local uid = DIAMOND_UID_OVERRIDE or diamondsUID or cachedDiamondsUID
+	local totalDiamonds = counts and counts["Diamonds"] or fallbackDiamonds
+	local sendAmount = (type(totalDiamonds) == "number") and (totalDiamonds - DIAMOND_RESERVE) or 0
+
+	warn("[Mail Diamonds] payload:", MAIL_RECIPIENT, "Currency", tostring(uid), sendAmount)
 	if not uid then
 		warn("[Mail Diamonds] Could not find Diamonds UID under Currency.")
 		return
 	end
-
-	local totalDiamonds = counts and counts["Diamonds"] or fallbackDiamonds
-	if type(totalDiamonds) ~= "number" or totalDiamonds <= DIAMOND_RESERVE then
+	if type(totalDiamonds) ~= "number" or sendAmount <= 0 then
 		warn("[Mail Diamonds] Not enough Diamonds above reserve.")
 		return
 	end
 
-	local sendAmount = totalDiamonds - DIAMOND_RESERVE
 	local ok, res = pcall(function()
 		return MailSendRemote:InvokeServer(
 			MAIL_RECIPIENT,
@@ -298,6 +299,7 @@ local function mailDiamonds()
 			sendAmount
 		)
 	end)
+	warn("[Mail Diamonds] result:", ok, typeof(res), tostring(res))
 	if not ok or res == false then
 		warn("[Mail Diamonds] Failed to send Diamonds", res)
 	end
@@ -352,7 +354,6 @@ screenGui.DisplayOrder = 9999
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiParent
 
--- Full-screen dark navy-slate background
 local background = Instance.new("Frame")
 background.Name = "Background"
 background.Size = UDim2.fromScale(1, 1)
@@ -368,7 +369,6 @@ bgGradient.Color = ColorSequence.new({
 })
 bgGradient.Parent = background
 
--- Responsive centered panel container
 local content = Instance.new("Frame")
 content.Name = "Content"
 content.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -388,7 +388,6 @@ listLayout.SortOrder = Enum.SortOrder.LayoutOrder
 listLayout.Padding = UDim.new(0.007, 0)
 listLayout.Parent = content
 
--- Emerald glowing horizontal divider
 local function createDivider(order)
 	local holder = Instance.new("Frame")
 	holder.Name = "Divider" .. order
@@ -402,7 +401,6 @@ local function createDivider(order)
 	glow.Position = UDim2.fromScale(0.5, 0.5)
 	glow.Size = UDim2.new(1, 0, 0, 8)
 	glow.BackgroundColor3 = Color3.fromRGB(52, 224, 142)
-	glow.BackgroundTransparency = 0
 	glow.BorderSizePixel = 0
 	glow.Parent = holder
 
@@ -421,7 +419,6 @@ local function createDivider(order)
 	line.Position = UDim2.fromScale(0.5, 0.5)
 	line.Size = UDim2.new(1, 0, 0, 2)
 	line.BackgroundColor3 = Color3.fromRGB(68, 236, 152)
-	line.BackgroundTransparency = 0
 	line.BorderSizePixel = 0
 	line.Parent = holder
 
@@ -436,7 +433,6 @@ local function createDivider(order)
 	lineGradient.Parent = line
 end
 
--- Subtle thin separator between unlabelled category rows
 local function createSubtleDivider(order)
 	local holder = Instance.new("Frame")
 	holder.Name = "SubtleDivider" .. order
@@ -450,7 +446,6 @@ local function createSubtleDivider(order)
 	line.Position = UDim2.fromScale(0.5, 0.5)
 	line.Size = UDim2.new(0.96, 0, 0, 1)
 	line.BackgroundColor3 = Color3.fromRGB(64, 190, 140)
-	line.BackgroundTransparency = 0
 	line.BorderSizePixel = 0
 	line.Parent = holder
 
@@ -465,7 +460,6 @@ local function createSubtleDivider(order)
 	lineGradient.Parent = line
 end
 
--- Full-width rounded stat bar row
 local function createRow(labelText, initialValue, order)
 	local row = Instance.new("Frame")
 	row.Name = labelText:gsub("%s+", "") .. "Row"
@@ -525,7 +519,6 @@ local function createRow(labelText, initialValue, order)
 	return value
 end
 
--- Unlabelled horizontal category row with auto-sizing grid
 local function createCategoryRow(order, heightScale, maxCols)
 	local container = Instance.new("Frame")
 	container.Name = "CategoryRow" .. order
@@ -626,7 +619,6 @@ local function addCategoryCard(container, grid, targetTable, itemId, order)
 	return value
 end
 
--- Header
 local headerLabel = Instance.new("TextLabel")
 headerLabel.Name = "Header"
 headerLabel.Size = UDim2.new(1, 0, 0.068, 0)
@@ -643,7 +635,6 @@ headerConstraint.MinTextSize = 14
 headerConstraint.MaxTextSize = 32
 headerConstraint.Parent = headerLabel
 
--- MAIL ALL & MAIL DIAMONDS action buttons directly below header
 local mailActionsHolder = Instance.new("Frame")
 mailActionsHolder.Name = "MailAllHolder"
 mailActionsHolder.Size = UDim2.new(1, 0, 0.056, 0)
@@ -807,7 +798,6 @@ mailDiamondsButton.Activated:Connect(function()
 	end)
 end)
 
--- Main grouped rows
 local statusValue = createRow("Status", "Opening Large Gift Bags", 3)
 createDivider(4)
 local rateValue = createRow("Rate (10m Avg)", "0 bags/min", 5)
@@ -817,7 +807,6 @@ createDivider(8)
 local diamondsValue = createRow("Diamonds", "0", 9)
 createDivider(10)
 
--- Category Row 1 (no category label)
 local miscLabels = {}
 local miscRow, miscGrid = createCategoryRow(11, 0.088, 5)
 addCategoryCard(miscRow, miscGrid, miscLabels, "Crystal Key Upper Half", 1)
@@ -828,7 +817,6 @@ addCategoryCard(miscRow, miscGrid, miscLabels, "TNT Crate", 5)
 
 createSubtleDivider(12)
 
--- Category Row 2 (alphabetical, no category label)
 local fruitLabels = {}
 local fruitRow, fruitGrid = createCategoryRow(13, 0.088, 5)
 addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Apple", 1)
@@ -839,7 +827,6 @@ addCategoryCard(fruitRow, fruitGrid, fruitLabels, "Watermelon", 5)
 
 createSubtleDivider(14)
 
--- Category Row 3 (Tier 2 potions only, alphabetical, no category label)
 local potionLabels = {}
 local potionRow, potionGrid = createCategoryRow(15, 0.088, 3)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Coins II", 1)
@@ -848,7 +835,6 @@ addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky", 3)
 
 createSubtleDivider(16)
 
--- Category Row 4 (Tier 2 enchants only, alphabetical, 4x2 grid, no category label)
 local enchantLabels = {}
 local enchantRow, enchantGrid = createCategoryRow(17, 0.168, 4)
 addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Coins II", 1)
@@ -860,7 +846,6 @@ addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Tap Power II", 6)
 addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Treasure Hunter II", 7)
 addCategoryCard(enchantRow, enchantGrid, enchantLabels, "Walkspeed", 8)
 
--- Bottom username footer
 local usernameLabel = Instance.new("TextLabel")
 usernameLabel.Name = "UsernameLabel"
 usernameLabel.AnchorPoint = Vector2.new(0.5, 1)
@@ -878,7 +863,6 @@ usernameConstraint.MinTextSize = 10
 usernameConstraint.MaxTextSize = 16
 usernameConstraint.Parent = usernameLabel
 
--- Rolling 10-minute tracking and activity state
 local startTime = os.clock()
 local lastActivity = startTime
 local initCounts, initFruits, initPotions, initEnchants, initUIDs, initDiamondsUID, initFallbackDiamonds = getInventoryCounts()
@@ -923,7 +907,6 @@ local function pruneHistory(now)
 	end
 end
 
--- Auto-claim mail loop
 task.spawn(function()
 	task.wait(3)
 	while true do
@@ -936,7 +919,6 @@ task.spawn(function()
 	end
 end)
 
--- Separate UI refresh loop (1 second)
 task.spawn(function()
 	while true do
 		local now = os.clock()
@@ -1070,7 +1052,6 @@ task.spawn(function()
 	end
 end)
 
--- Main opener and camera cleanup loop
 while true do
 	if isBusyMailing() or isClaimingMail or (inventoryReadable and currentBags <= 0) then
 		task.wait(0.25)
