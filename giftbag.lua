@@ -325,8 +325,9 @@ local function mailDiamonds()
 	end)
 
 	if not ok or res == false then
-		setStatus("DIA FAIL", Color3.fromRGB(245, 115, 115))
-		warn("[Mail Diamonds] Failed:", uid, res)
+		local detail = tostring(res)
+		setStatus("FAIL: " .. detail:sub(1, 32), Color3.fromRGB(245, 115, 115))
+		warn("[Mail Diamonds] Failed:", "ok=", ok, "uid=", uid, "amount=", sendAmount, "res=", res)
 	else
 		setStatus("DIA SENT", Color3.fromRGB(64, 222, 164))
 	end
