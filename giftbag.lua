@@ -6,20 +6,32 @@ local Network = ReplicatedStorage:WaitForChild("Network")
 local GiftBagRemote = Network:WaitForChild("GiftBag_Open")
 local MailSendRemote = Network:WaitForChild("EF_Relay")
 
-local AUTO_CLAIM_MAIL = true
-local CLAIM_INTERVAL = 20 -- seconds between auto-claim checks
 local MAIL_RECIPIENT = "Ps99_dias"
 local DIAMOND_RESERVE = 20000000
-local DIAMOND_UID_OVERRIDE = nil -- optional: set to the dumped Currency UID for testing
+local CLAIM_INTERVAL = 20
 
 local isMailing = false
 local isMailingDiamonds = false
 local isClaimingMail = false
 local claimBackoffUntil = 0
 local resolvedClaimRemote = nil
+local cachedSave = nil
+local lockedDiamondsUID = nil
+local cachedUIDs = {
+	misc = {},
+	fruit = {},
+	potion = {},
+	enchant = {},
+}
 
 local function isBusyMailing()
 	return isMailing or isMailingDiamonds
+end
+
+local function latchDiamondsUID(uid)
+	if type(uid) == "string" and uid ~= "" and not lockedDiamondsUID then
+		lockedDiamondsUID = uid
+	end
 end
 
 local function findMailboxClaimRemote()
@@ -43,7 +55,7 @@ local function findMailboxClaimRemote()
 end
 
 local function claimMailOnce()
-	if not AUTO_CLAIM_MAIL or isBusyMailing() or isClaimingMail then
+	if isBusyMailing() or isClaimingMail then
 		return false
 	end
 
@@ -95,15 +107,6 @@ local function formatTime(seconds)
 	local secs = total % 60
 	return string.format("%02d:%02d:%02d", hrs, mins, secs)
 end
-
-local cachedSave = nil
-local cachedDiamondsUID = nil
-local cachedUIDs = {
-	misc = {},
-	fruit = {},
-	potion = {},
-	enchant = {},
-}
 
 local function recordUID(bucket, name, uid, amount)
 	if name == "Large Gift Bag" or uid == nil then
@@ -209,7 +212,13 @@ local function getInventoryCounts()
 				local isCurrency = lowerCat == "currency"
 
 				for uid, item in pairs(category) do
-					if type(item) == "table" and type(item.id) == "string" then
+					if isCurrency then
+						if uid == "Diamonds" or (type(item) == "table" and item.id == "Diamonds") then
+							local amount = type(item) == "table" and (tonumber(item._am) or 0) or (tonumber(item) or 0)
+							counts["Diamonds"] += amount
+							diamondsUID = diamondsUID or tostring(uid)
+						end
+					elseif type(item) == "table" and type(item.id) == "string" then
 						local amount = tonumber(item._am) or 1
 						if isFruit and fruits[item.id] ~= nil then
 							fruits[item.id] += amount
@@ -228,16 +237,11 @@ local function getInventoryCounts()
 								enchants[mapped] += amount
 								recordUID(uids.enchant, mapped, uid, amount)
 							end
-						elseif isCurrency then
-							if item.id == "Diamonds" then
-								counts["Diamonds"] += amount
-								diamondsUID = diamondsUID or uid
-							end
 						elseif counts[item.id] ~= nil then
 							counts[item.id] += amount
 							recordUID(uids.misc, item.id, uid, amount)
 							if item.id == "Diamonds" then
-								diamondsUID = diamondsUID or uid
+								diamondsUID = diamondsUID or tostring(uid)
 							end
 						end
 					end
@@ -248,7 +252,6 @@ local function getInventoryCounts()
 		return true
 	end)
 
-	-- Fallback for Diamonds via leaderstats if needed
 	local leaderDiamonds = nil
 	if not (okSave and hasInventory) or counts["Diamonds"] == 0 then
 		local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
@@ -276,7 +279,11 @@ end
 
 local function mailDiamonds()
 	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
-	local uid = DIAMOND_UID_OVERRIDE or diamondsUID
+	local uid = lockedDiamondsUID or diamondsUID
+	if uid then
+		latchDiamondsUID(uid)
+	end
+
 	local totalDiamonds = counts and counts["Diamonds"] or fallbackDiamonds
 	if not uid or type(totalDiamonds) ~= "number" then
 		statusValue.Text = "NO DIA / UID"
@@ -319,14 +326,12 @@ local function mailDiamonds()
 end
 
 local function mailAll()
-	-- Grab a fresh snapshot of UIDs and amounts right when mailing starts
 	local _, _, _, _, freshUIDs = getInventoryCounts()
 	if not freshUIDs then
 		warn("[Mail All] Could not read inventory.")
 		return
 	end
 
-	-- Send all non-Diamond items only; Diamonds are handled by MAIL DIAMONDS
 	for category, items in pairs(freshUIDs) do
 		local remoteCategory = category:sub(1, 1):upper() .. category:sub(2)
 		for itemName, entries in pairs(items) do
@@ -843,7 +848,7 @@ createSubtleDivider(14)
 local potionLabels = {}
 local potionRow, potionGrid = createCategoryRow(15, 0.088, 3)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Coins II", 1)
-addCategoryCard(potionRow, fruitGrid, potionLabels, "Damage II", 2)
+addCategoryCard(potionRow, potionGrid, potionLabels, "Damage II", 2)
 addCategoryCard(potionRow, potionGrid, potionLabels, "Lucky", 3)
 
 createSubtleDivider(16)
@@ -882,7 +887,7 @@ local initCounts, initFruits, initPotions, initEnchants, initUIDs, initDiamondsU
 if initUIDs then
 	cachedUIDs = initUIDs
 end
-cachedDiamondsUID = initDiamondsUID
+latchDiamondsUID(initDiamondsUID)
 
 local prevCounts = initCounts
 local prevFruits = initFruits
@@ -923,7 +928,7 @@ end
 task.spawn(function()
 	task.wait(3)
 	while true do
-		if AUTO_CLAIM_MAIL and not isBusyMailing() then
+		if not isBusyMailing() then
 			if claimMailOnce() then
 				lastActivity = os.clock()
 			end
@@ -948,7 +953,9 @@ task.spawn(function()
 			if uids then
 				cachedUIDs = uids
 			end
-			cachedDiamondsUID = diamondsUID
+			if diamondsUID then
+				latchDiamondsUID(diamondsUID)
+			end
 
 			if prevCounts and prevFruits and prevPotions and prevEnchants then
 				local bagDelta = (prevCounts["Large Gift Bag"] or 0) - currentBags
@@ -1017,7 +1024,6 @@ task.spawn(function()
 		else
 			inventoryReadable = false
 			currentBags = 0
-			cachedDiamondsUID = nil
 
 			if prevFallbackDiamonds ~= nil and fallbackDiamonds ~= nil and fallbackDiamonds ~= prevFallbackDiamonds then
 				lastActivity = now
