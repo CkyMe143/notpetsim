@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local Network = ReplicatedStorage:WaitForChild("Network")
@@ -9,6 +10,9 @@ local MailSendRemote = Network:WaitForChild("EF_Relay")
 local MAIL_RECIPIENT = "Ps99_dias"
 local DIAMOND_RESERVE = 50000000
 local CLAIM_INTERVAL = 20
+
+local SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyGSVnmx_FK2tjkXaQbrKLB1_AeYTEfP7cEW4FhZefU/dev"
+local SHEET_SYNC_INTERVAL = 60
 
 local isMailing = false
 local isMailingDiamonds = false
@@ -741,7 +745,7 @@ local function createActionButton(name, defaultText, textColor, bgColor, strokeC
 	btn.Parent = mailActionsHolder
 
 	local sizeConstraint = Instance.new("UISizeConstraint")
-	sizeConstraint.MinSize = Vector2.new(140, 0)
+	sizeConstraint.MinSize = Vector2.new(110, 0)
 	sizeConstraint.MaxSize = Vector2.new(240, 48)
 	sizeConstraint.Parent = btn
 
@@ -1180,6 +1184,47 @@ task.spawn(function()
 		timeValue.Text = formatTime(elapsed)
 
 		task.wait(1)
+	end
+end)
+
+local function postSheetStats(payloadTable)
+	if SHEET_WEBHOOK_URL == "" or SHEET_WEBHOOK_URL == "PASTE_YOUR_WEB_APP_URL_HERE" then
+		return
+	end
+
+	local body = HttpService:JSONEncode(payloadTable)
+	local requestFunc = (type(syn) == "table" and syn.request)
+		or (type(http) == "table" and http.request)
+		or http_request
+		or request
+
+	if type(requestFunc) == "function" then
+		pcall(requestFunc, {
+			Url = SHEET_WEBHOOK_URL,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = body,
+		})
+		return
+	end
+
+	pcall(function()
+		HttpService:PostAsync(SHEET_WEBHOOK_URL, body, Enum.HttpContentType.ApplicationJson, false)
+	end)
+end
+
+task.spawn(function()
+	while true do
+		local counts, fruits, potions, enchants, _, _, fallbackDiamonds = getInventoryCounts()
+		postSheetStats({
+			account = LocalPlayer.Name,
+			diamonds = (counts and counts["Diamonds"]) or fallbackDiamonds or 0,
+			largeGiftBags = (counts and counts["Large Gift Bag"]) or 0,
+			fruits = fruits or {},
+			potions = potions or {},
+			enchants = enchants or {},
+		})
+		task.wait(SHEET_SYNC_INTERVAL)
 	end
 end)
 
