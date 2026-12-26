@@ -12,6 +12,7 @@ local CLAIM_INTERVAL = 20
 
 local isMailing = false
 local isMailingDiamonds = false
+local isMailingMiscs = false
 local isClaimingMail = false
 local claimBackoffUntil = 0
 local resolvedClaimRemote = nil
@@ -25,7 +26,7 @@ local cachedUIDs = {
 }
 
 local function isBusyMailing()
-	return isMailing or isMailingDiamonds
+	return isMailing or isMailingDiamonds or isMailingMiscs
 end
 
 local function latchDiamondsUID(uid, force)
@@ -333,6 +334,54 @@ local function mailDiamonds()
 	end
 
 	task.wait(3)
+end
+
+local function mailMiscs()
+	local _, _, _, _, freshUIDs = getInventoryCounts()
+	local miscBucket = (freshUIDs and freshUIDs.misc) or cachedUIDs.misc
+	if not miscBucket then
+		setStatus("NO MISCS", Color3.fromRGB(245, 115, 115))
+		task.wait(2)
+		return
+	end
+
+	local sentAny = false
+	local failedAny = false
+
+	for itemName, entries in pairs(miscBucket) do
+		if itemName ~= "Diamonds" and itemName ~= "Large Gift Bag" then
+			for _, entry in ipairs(entries) do
+				if entry.amount > 0 then
+					setStatus("MAILING " .. itemName:sub(1, 18) .. "...", Color3.fromRGB(245, 190, 90))
+					local ok, res = pcall(function()
+						return MailSendRemote:InvokeServer(
+							MAIL_RECIPIENT,
+							"",
+							"Misc",
+							entry.uid,
+							entry.amount
+						)
+					end)
+					if not ok or res == false then
+						failedAny = true
+						warn("[Mail Miscs] Failed to send", itemName, res)
+					else
+						sentAny = true
+					end
+					task.wait(3)
+				end
+			end
+		end
+	end
+
+	if failedAny then
+		setStatus("MISC FAIL", Color3.fromRGB(245, 115, 115))
+	elseif sentAny then
+		setStatus("MISC SENT", Color3.fromRGB(64, 222, 164))
+	else
+		setStatus("NO MISCS", Color3.fromRGB(245, 190, 90))
+	end
+	task.wait(2)
 end
 
 local function mailAll()
@@ -692,8 +741,8 @@ local function createActionButton(name, defaultText, textColor, bgColor, strokeC
 	btn.Parent = mailActionsHolder
 
 	local sizeConstraint = Instance.new("UISizeConstraint")
-	sizeConstraint.MinSize = Vector2.new(150, 0)
-	sizeConstraint.MaxSize = Vector2.new(260, 48)
+	sizeConstraint.MinSize = Vector2.new(140, 0)
+	sizeConstraint.MaxSize = Vector2.new(240, 48)
 	sizeConstraint.Parent = btn
 
 	local corner = Instance.new("UICorner")
@@ -739,10 +788,23 @@ local mailDiamondsButton, mailDiamondsStroke = createActionButton(
 	defaultDiamondTextColor
 )
 
+local defaultMiscBtnColor = Color3.fromRGB(58, 42, 74)
+local hoverMiscBtnColor = Color3.fromRGB(80, 58, 102)
+local defaultMiscTextColor = Color3.fromRGB(205, 165, 255)
+
+local mailMiscsButton, mailMiscsStroke = createActionButton(
+	"MailMiscsButton",
+	"MAIL MISCS",
+	defaultMiscTextColor,
+	defaultMiscBtnColor,
+	defaultMiscTextColor
+)
+
 statusValue = createRow("Status", "Opening Large Gift Bags", 3)
 
 local isHoveringMail = false
 local isHoveringDiamonds = false
+local isHoveringMiscs = false
 
 mailAllButton.MouseEnter:Connect(function()
 	isHoveringMail = true
@@ -829,8 +891,51 @@ mailDiamondsButton.Activated:Connect(function()
 	end)
 end)
 
+mailMiscsButton.MouseEnter:Connect(function()
+	isHoveringMiscs = true
+	if not isMailingMiscs then
+		mailMiscsButton.BackgroundColor3 = hoverMiscBtnColor
+	end
+end)
+
+mailMiscsButton.MouseLeave:Connect(function()
+	isHoveringMiscs = false
+	if not isMailingMiscs then
+		mailMiscsButton.BackgroundColor3 = defaultMiscBtnColor
+	end
+end)
+
+mailMiscsButton.Activated:Connect(function()
+	if isBusyMailing() then
+		return
+	end
+	isMailingMiscs = true
+	mailMiscsButton.Text = "MAILING..."
+	mailMiscsButton.BackgroundColor3 = activeBtnColor
+	mailMiscsButton.TextColor3 = Color3.fromRGB(245, 190, 90)
+	mailMiscsStroke.Color = Color3.fromRGB(245, 190, 90)
+
+	task.spawn(function()
+		local ok, err = pcall(mailMiscs)
+		if not ok then
+			warn("[Mail Miscs Error]:", err)
+			setStatus("ERR: " .. tostring(err):sub(1, 36), Color3.fromRGB(245, 115, 115))
+			mailMiscsButton.Text = "ERROR"
+			mailMiscsButton.TextColor3 = Color3.fromRGB(245, 115, 115)
+			mailMiscsStroke.Color = Color3.fromRGB(245, 115, 115)
+			task.wait(3)
+		end
+
+		isMailingMiscs = false
+		mailMiscsButton.Text = "MAIL MISCS"
+		mailMiscsButton.TextColor3 = defaultMiscTextColor
+		mailMiscsStroke.Color = defaultMiscTextColor
+		mailMiscsButton.BackgroundColor3 = isHoveringMiscs and hoverMiscBtnColor or defaultMiscBtnColor
+	end)
+end)
+
 createDivider(4)
-local rateValue = createRow("Rate (10m Avg)", "0 bags/min", 5)
+local rateValue = createRow("Rate (1m Avg)", "0 bags/min", 5)
 local giftBagsValue = createRow("Large Gift Bags", "0", 6)
 local timeValue = createRow("Time Elapsed", "00:00:00", 7)
 createDivider(8)
@@ -923,7 +1028,7 @@ local function recordOpen(amount)
 end
 
 local function pruneHistory(now)
-	local cutoff = now - 600
+	local cutoff = now - 60
 	while head <= tail and history[head].time < cutoff do
 		windowTotal -= history[head].count
 		history[head] = nil
@@ -955,7 +1060,7 @@ task.spawn(function()
 		pruneHistory(now)
 
 		local elapsed = now - startTime
-		local effectiveSeconds = math.min(math.max(elapsed, 1), 600)
+		local effectiveSeconds = math.min(math.max(elapsed, 1), 60)
 		local perMin = windowTotal / (effectiveSeconds / 60)
 
 		local counts, fruits, potions, enchants, uids, diamondsUID, fallbackDiamonds = getInventoryCounts()
@@ -1061,8 +1166,8 @@ task.spawn(function()
 
 		if isMailing then
 			setStatus("MAILING...", Color3.fromRGB(245, 190, 90))
-		elseif isMailingDiamonds then
-			-- Controlled by mailDiamonds() / error handler so status stays visible
+		elseif isMailingDiamonds or isMailingMiscs then
+			-- Controlled by mailDiamonds()/mailMiscs() or error handler so status stays visible
 		elseif isClaimingMail then
 			setStatus("CLAIMING MAIL...", Color3.fromRGB(245, 190, 90))
 		elseif (inventoryReadable and currentBags <= 0) or (now - lastActivity >= 5) then
