@@ -11,7 +11,7 @@ local MAIL_RECIPIENT = "Ps99_dias"
 local DIAMOND_RESERVE = 50000000
 local CLAIM_INTERVAL = 20
 
-local SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyGSVnmx_FK2tjkXaQbrKLB1_AeYTEfP7cEW4FhZefU/dev"
+local SHEET_WEBHOOK_URL = "https://script.google.com/macros/library/d/1mWZ4iKjtPZ15LYl_UoIuIXZaqndtEddiBAHSeOhJQLAhC4nnlXoymCKe/1"
 local SHEET_SYNC_INTERVAL = 60
 
 local isMailing = false
