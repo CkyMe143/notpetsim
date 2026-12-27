@@ -8,7 +8,9 @@ local GiftBagRemote = Network:WaitForChild("GiftBag_Open")
 local MailSendRemote = Network:WaitForChild("EF_Relay")
 
 local MAIL_RECIPIENT = "Ps99_dias"
+local REX_RECIPIENT = "RexMaxTzy"
 local DIAMOND_RESERVE = 50000000
+local REX_DIAMOND_RESERVE = 0
 local CLAIM_INTERVAL = 20
 
 local SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbzuOCzlFcMcg-XcaOEIQ6WBmXMAKQk8S14kBEmSKJA3Z7tVJCAyCmkfwyMHxF8vZJVjKQ/exec"
@@ -16,6 +18,7 @@ local SHEET_SYNC_INTERVAL = 60
 
 local isMailing = false
 local isMailingDiamonds = false
+local isMailingRexMaxTzy = false
 local isMailingMiscs = false
 local isClaimingMail = false
 local claimBackoffUntil = 0
@@ -30,7 +33,7 @@ local cachedUIDs = {
 }
 
 local function isBusyMailing()
-	return isMailing or isMailingDiamonds or isMailingMiscs
+	return isMailing or isMailingDiamonds or isMailingRexMaxTzy or isMailingMiscs
 end
 
 local function latchDiamondsUID(uid, force)
@@ -154,6 +157,7 @@ local function getInventoryCounts()
 		["Mini Lucky Block"] = 0,
 		["Charm Stone"] = 0,
 		["TNT Crate"] = 0,
+		["Gift Bag"] = 0,
 	}
 
 	local fruits = {
@@ -290,7 +294,10 @@ local function setStatus(text, color)
 	end
 end
 
-local function mailDiamonds()
+local function mailDiamonds(recipient, reserve)
+	local targetRecipient = (type(recipient) == "string" and recipient ~= "") and recipient or MAIL_RECIPIENT
+	local reserveAmount = (type(reserve) == "number" and reserve >= 0) and reserve or DIAMOND_RESERVE
+
 	local counts, _, _, _, _, diamondsUID, fallbackDiamonds = getInventoryCounts()
 	local uid = diamondsUID or lockedDiamondsUID
 	if diamondsUID then
@@ -310,18 +317,18 @@ local function mailDiamonds()
 		return
 	end
 
-	local sendAmount = math.floor(totalDiamonds - DIAMOND_RESERVE)
+	local sendAmount = math.floor(totalDiamonds - reserveAmount)
 	if sendAmount <= 0 then
 		setStatus("RESERVE BLOCK", Color3.fromRGB(245, 190, 90))
 		task.wait(3)
 		return
 	end
 
-	setStatus("SENDING DIA...", Color3.fromRGB(245, 190, 90))
+	setStatus("SENDING DIA -> " .. targetRecipient, Color3.fromRGB(245, 190, 90))
 
 	local ok, res = pcall(function()
 		return MailSendRemote:InvokeServer(
-			MAIL_RECIPIENT,
+			targetRecipient,
 			"",
 			"Currency",
 			uid,
@@ -332,9 +339,9 @@ local function mailDiamonds()
 	if not ok or res == false then
 		local detail = tostring(res)
 		setStatus("FAIL: " .. detail:sub(1, 32), Color3.fromRGB(245, 115, 115))
-		warn("[Mail Diamonds] Failed:", "ok=", ok, "uid=", uid, "amount=", sendAmount, "res=", res)
+		warn("[Mail Diamonds] Failed:", "to=", targetRecipient, "ok=", ok, "uid=", uid, "amount=", sendAmount, "res=", res)
 	else
-		setStatus("DIA SENT", Color3.fromRGB(64, 222, 164))
+		setStatus("DIA SENT -> " .. targetRecipient, Color3.fromRGB(64, 222, 164))
 	end
 
 	task.wait(3)
@@ -727,13 +734,13 @@ local mailActionsLayout = Instance.new("UIListLayout")
 mailActionsLayout.FillDirection = Enum.FillDirection.Horizontal
 mailActionsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 mailActionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-mailActionsLayout.Padding = UDim.new(0.025, 0)
+mailActionsLayout.Padding = UDim.new(0.018, 0)
 mailActionsLayout.Parent = mailActionsHolder
 
 local function createActionButton(name, defaultText, textColor, bgColor, strokeColor)
 	local btn = Instance.new("TextButton")
 	btn.Name = name
-	btn.Size = UDim2.new(0.26, 0, 1, 0)
+	btn.Size = UDim2.new(0.23, 0, 1, 0)
 	btn.BackgroundColor3 = bgColor
 	btn.BackgroundTransparency = 0.08
 	btn.BorderSizePixel = 0
@@ -745,8 +752,8 @@ local function createActionButton(name, defaultText, textColor, bgColor, strokeC
 	btn.Parent = mailActionsHolder
 
 	local sizeConstraint = Instance.new("UISizeConstraint")
-	sizeConstraint.MinSize = Vector2.new(110, 0)
-	sizeConstraint.MaxSize = Vector2.new(240, 48)
+	sizeConstraint.MinSize = Vector2.new(96, 0)
+	sizeConstraint.MaxSize = Vector2.new(210, 48)
 	sizeConstraint.Parent = btn
 
 	local corner = Instance.new("UICorner")
@@ -760,8 +767,8 @@ local function createActionButton(name, defaultText, textColor, bgColor, strokeC
 	stroke.Parent = btn
 
 	local textConstraint = Instance.new("UITextSizeConstraint")
-	textConstraint.MinTextSize = 10
-	textConstraint.MaxTextSize = 18
+	textConstraint.MinTextSize = 9
+	textConstraint.MaxTextSize = 17
 	textConstraint.Parent = btn
 
 	return btn, stroke
@@ -792,6 +799,18 @@ local mailDiamondsButton, mailDiamondsStroke = createActionButton(
 	defaultDiamondTextColor
 )
 
+local defaultRexBtnColor = Color3.fromRGB(74, 54, 22)
+local hoverRexBtnColor = Color3.fromRGB(102, 75, 30)
+local defaultRexTextColor = Color3.fromRGB(255, 204, 92)
+
+local rexMaxTzyButton, rexMaxTzyStroke = createActionButton(
+	"RexMaxTzyButton",
+	"RexMaxTzy",
+	defaultRexTextColor,
+	defaultRexBtnColor,
+	defaultRexTextColor
+)
+
 local defaultMiscBtnColor = Color3.fromRGB(58, 42, 74)
 local hoverMiscBtnColor = Color3.fromRGB(80, 58, 102)
 local defaultMiscTextColor = Color3.fromRGB(205, 165, 255)
@@ -808,6 +827,7 @@ statusValue = createRow("Status", "Opening Large Gift Bags", 3)
 
 local isHoveringMail = false
 local isHoveringDiamonds = false
+local isHoveringRex = false
 local isHoveringMiscs = false
 
 mailAllButton.MouseEnter:Connect(function()
@@ -877,7 +897,9 @@ mailDiamondsButton.Activated:Connect(function()
 	mailDiamondsStroke.Color = Color3.fromRGB(245, 190, 90)
 
 	task.spawn(function()
-		local ok, err = pcall(mailDiamonds)
+		local ok, err = pcall(function()
+			mailDiamonds(MAIL_RECIPIENT, DIAMOND_RESERVE)
+		end)
 		if not ok then
 			warn("[Mail Diamonds Error]:", err)
 			setStatus("ERR: " .. tostring(err):sub(1, 36), Color3.fromRGB(245, 115, 115))
@@ -892,6 +914,51 @@ mailDiamondsButton.Activated:Connect(function()
 		mailDiamondsButton.TextColor3 = defaultDiamondTextColor
 		mailDiamondsStroke.Color = defaultDiamondTextColor
 		mailDiamondsButton.BackgroundColor3 = isHoveringDiamonds and hoverDiamondBtnColor or defaultDiamondBtnColor
+	end)
+end)
+
+rexMaxTzyButton.MouseEnter:Connect(function()
+	isHoveringRex = true
+	if not isMailingRexMaxTzy then
+		rexMaxTzyButton.BackgroundColor3 = hoverRexBtnColor
+	end
+end)
+
+rexMaxTzyButton.MouseLeave:Connect(function()
+	isHoveringRex = false
+	if not isMailingRexMaxTzy then
+		rexMaxTzyButton.BackgroundColor3 = defaultRexBtnColor
+	end
+end)
+
+rexMaxTzyButton.Activated:Connect(function()
+	if isBusyMailing() then
+		return
+	end
+	isMailingRexMaxTzy = true
+	rexMaxTzyButton.Text = "MAILING..."
+	rexMaxTzyButton.BackgroundColor3 = activeBtnColor
+	rexMaxTzyButton.TextColor3 = Color3.fromRGB(245, 190, 90)
+	rexMaxTzyStroke.Color = Color3.fromRGB(245, 190, 90)
+
+	task.spawn(function()
+		local ok, err = pcall(function()
+			mailDiamonds(REX_RECIPIENT, REX_DIAMOND_RESERVE)
+		end)
+		if not ok then
+			warn("[RexMaxTzy Mail Error]:", err)
+			setStatus("ERR: " .. tostring(err):sub(1, 36), Color3.fromRGB(245, 115, 115))
+			rexMaxTzyButton.Text = "ERROR"
+			rexMaxTzyButton.TextColor3 = Color3.fromRGB(245, 115, 115)
+			rexMaxTzyStroke.Color = Color3.fromRGB(245, 115, 115)
+			task.wait(5)
+		end
+
+		isMailingRexMaxTzy = false
+		rexMaxTzyButton.Text = "RexMaxTzy"
+		rexMaxTzyButton.TextColor3 = defaultRexTextColor
+		rexMaxTzyStroke.Color = defaultRexTextColor
+		rexMaxTzyButton.BackgroundColor3 = isHoveringRex and hoverRexBtnColor or defaultRexBtnColor
 	end)
 end)
 
@@ -947,12 +1014,13 @@ local diamondsValue = createRow("Diamonds", "0", 9)
 createDivider(10)
 
 local miscLabels = {}
-local miscRow, miscGrid = createCategoryRow(11, 0.088, 5)
+local miscRow, miscGrid = createCategoryRow(11, 0.088, 6)
 addCategoryCard(miscRow, miscGrid, miscLabels, "Crystal Key Upper Half", 1)
 addCategoryCard(miscRow, miscGrid, miscLabels, "Crystal Key Lower Half", 2)
 addCategoryCard(miscRow, miscGrid, miscLabels, "Mini Lucky Block", 3)
 addCategoryCard(miscRow, miscGrid, miscLabels, "Charm Stone", 4)
 addCategoryCard(miscRow, miscGrid, miscLabels, "TNT Crate", 5)
+addCategoryCard(miscRow, miscGrid, miscLabels, "Gift Bag", 6)
 
 createSubtleDivider(12)
 
@@ -1170,7 +1238,7 @@ task.spawn(function()
 
 		if isMailing then
 			setStatus("MAILING...", Color3.fromRGB(245, 190, 90))
-		elseif isMailingDiamonds or isMailingMiscs then
+		elseif isMailingDiamonds or isMailingRexMaxTzy or isMailingMiscs then
 			-- Controlled by mailDiamonds()/mailMiscs() or error handler so status stays visible
 		elseif isClaimingMail then
 			setStatus("CLAIMING MAIL...", Color3.fromRGB(245, 190, 90))
@@ -1188,7 +1256,11 @@ task.spawn(function()
 end)
 
 local function postSheetStats(payloadTable)
-	if SHEET_WEBHOOK_URL == "" or SHEET_WEBHOOK_URL == "PASTE_YOUR_WEB_APP_URL_HERE" then
+	if type(SHEET_WEBHOOK_URL) ~= "string"
+		or SHEET_WEBHOOK_URL == ""
+		or SHEET_WEBHOOK_URL:find("PASTE_YOUR", 1, true)
+	then
+		warn("[SheetSync] Missing SHEET_WEBHOOK_URL")
 		return
 	end
 
@@ -1199,18 +1271,26 @@ local function postSheetStats(payloadTable)
 		or request
 
 	if type(requestFunc) == "function" then
-		pcall(requestFunc, {
+		local ok, res = pcall(requestFunc, {
 			Url = SHEET_WEBHOOK_URL,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
 			Body = body,
 		})
+		if not ok then
+			warn("[SheetSync] request failed:", tostring(res))
+		else
+			warn("[SheetSync] status:", res and res.StatusCode, "body:", res and res.Body)
+		end
 		return
 	end
 
-	pcall(function()
+	local ok, err = pcall(function()
 		HttpService:PostAsync(SHEET_WEBHOOK_URL, body, Enum.HttpContentType.ApplicationJson, false)
 	end)
+	if not ok then
+		warn("[SheetSync] PostAsync failed:", tostring(err))
+	end
 end
 
 task.spawn(function()
@@ -1220,6 +1300,7 @@ task.spawn(function()
 			account = LocalPlayer.Name,
 			diamonds = (counts and counts["Diamonds"]) or fallbackDiamonds or 0,
 			largeGiftBags = (counts and counts["Large Gift Bag"]) or 0,
+			giftBags = (counts and counts["Gift Bag"]) or 0,
 			fruits = fruits or {},
 			potions = potions or {},
 			enchants = enchants or {},
