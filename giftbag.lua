@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
 local Network = ReplicatedStorage:WaitForChild("Network")
@@ -12,6 +13,7 @@ local REX_RECIPIENT = "RexMaxTzy"
 local DIAMOND_RESERVE = 50000000
 local REX_DIAMOND_RESERVE = 0
 local CLAIM_INTERVAL = 20
+local ANTI_AFK_INTERVAL = 120
 
 local SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbzuOCzlFcMcg-XcaOEIQ6WBmXMAKQk8S14kBEmSKJA3Z7tVJCAyCmkfwyMHxF8vZJVjKQ/exec"
 local SHEET_SYNC_INTERVAL = 60
@@ -31,6 +33,22 @@ local cachedUIDs = {
 	potion = {},
 	enchant = {},
 }
+
+local function getHRP()
+	local char = LocalPlayer.Character
+	if not char then
+		return nil
+	end
+	return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function pulseSpaceKey()
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+		task.wait(0.1)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+	end)
+end
 
 local function isBusyMailing()
 	return isMailing or isMailingDiamonds or isMailingRexMaxTzy or isMailingMiscs
@@ -1114,6 +1132,26 @@ local function pruneHistory(now)
 	end
 end
 
+LocalPlayer.Idled:Connect(function()
+	pulseSpaceKey()
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(ANTI_AFK_INTERVAL)
+		pulseSpaceKey()
+
+		local hrp = getHRP()
+		if hrp then
+			pcall(function()
+				hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, 0.05)
+				task.wait(0.1)
+				hrp.CFrame = hrp.CFrame * CFrame.new(0, 0, -0.05)
+			end)
+		end
+	end
+end)
+
 task.spawn(function()
 	task.wait(3)
 	while true do
@@ -1296,11 +1334,21 @@ end
 task.spawn(function()
 	while true do
 		local counts, fruits, potions, enchants, _, _, fallbackDiamonds = getInventoryCounts()
+		local miscs = {}
+		if counts then
+			for k, v in pairs(counts) do
+				if k ~= "Diamonds" and k ~= "Large Gift Bag" then
+					miscs[k] = v
+				end
+			end
+		end
+
 		postSheetStats({
 			account = LocalPlayer.Name,
 			diamonds = (counts and counts["Diamonds"]) or fallbackDiamonds or 0,
 			largeGiftBags = (counts and counts["Large Gift Bag"]) or 0,
 			giftBags = (counts and counts["Gift Bag"]) or 0,
+			miscs = miscs,
 			fruits = fruits or {},
 			potions = potions or {},
 			enchants = enchants or {},
